@@ -39,6 +39,25 @@ def discover_video_files(video_dir: Path) -> list[str]:
     return files
 
 
+def probe_video_size(video_path: str) -> tuple[int, int] | None:
+    cap = cv.VideoCapture(video_path)
+    if not cap.isOpened():
+        cap.release()
+        return None
+
+    width = int(cap.get(cv.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv.CAP_PROP_FRAME_HEIGHT))
+    if width <= 0 or height <= 0:
+        ok, frame = cap.read()
+        if ok and frame is not None:
+            height, width = frame.shape[:2]
+    cap.release()
+
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
 class CaptureSource:
     def __init__(self) -> None:
         self._capture: cv.VideoCapture | None = None
@@ -49,12 +68,16 @@ class CaptureSource:
         )
 
     def configure(self, settings: GameSettings) -> bool:
-        self.close()
-        self.state = CaptureState(
+        target_state = CaptureState(
             mode=settings.capture_mode,
             camera_index=settings.camera_index,
             video_path=settings.video_path,
         )
+        if self._capture is not None and self._capture.isOpened() and self.state == target_state:
+            return True
+
+        self.close()
+        self.state = target_state
 
         if self.state.mode == CAPTURE_VIDEO and self.state.video_path:
             self._capture = cv.VideoCapture(self.state.video_path)
@@ -100,4 +123,3 @@ class CaptureSource:
         if self._capture is not None:
             self._capture.release()
             self._capture = None
-

@@ -37,6 +37,7 @@ class GameOverScene(Scene):
         self.score = int(kwargs.get("score", 0))
         self.new_high_score = bool(kwargs.get("new_high_score", False))
         self.tick_seconds = 0.0
+        self.app.audio.stop_bgm()
         self.app.audio.play_sfx("game_over")
 
     def handle_event(self, event: pygame.event.Event) -> None:
@@ -65,4 +66,3 @@ class GameOverScene(Scene):
 
         self.replay_button.draw(surface)
         self.menu_button.draw(surface)
-

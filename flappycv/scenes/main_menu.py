@@ -23,6 +23,10 @@ class MainMenuScene(Scene):
         for button in self.buttons:
             button.handle_event(event)
 
+    def on_enter(self, **kwargs) -> None:
+        self.app.audio.play_bgm()
+        self.tick_seconds = 0.0
+
     def update(self, dt: float) -> None:
         self.tick_seconds += dt
 

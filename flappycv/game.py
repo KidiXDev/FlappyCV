@@ -6,7 +6,7 @@ import pygame
 
 from .assets import AssetBank
 from .audio import AudioManager
-from .capture import CaptureSource, discover_camera_indices, discover_video_files
+from .capture import CaptureSource, discover_camera_indices, discover_video_files, probe_video_size
 from .config import (
     CAPTURE_CAMERA,
     CAPTURE_VIDEO,
@@ -37,11 +37,10 @@ class FlappyCVApp:
 
         self.available_cameras: list[int] = []
         self.available_videos: list[str] = []
-        self.refresh_capture_options()
+        self.refresh_capture_options(scan_cameras=False)
 
         self.capture_source = CaptureSource()
-        self.capture_source.configure(self.settings)
-        detected_size = self.capture_source.frame_size()
+        detected_size = self._initial_window_size()
         self.window_size = self._sanitize_window_size(detected_size)
 
         self.screen = pygame.display.set_mode(self.window_size)
@@ -51,7 +50,6 @@ class FlappyCVApp:
         self.assets = AssetBank(self.window_size)
         self.audio = AudioManager()
         self.audio.apply_settings(self.settings)
-        self.audio.play_bgm()
         self.face_tracker = FaceTracker()
 
         self._scene_instances = {
@@ -111,10 +109,15 @@ class FlappyCVApp:
     def ensure_capture_ready(self) -> None:
         self.capture_source.configure(self.settings)
 
-    def refresh_capture_options(self) -> None:
-        self.available_cameras = discover_camera_indices()
-        if not self.available_cameras:
-            self.available_cameras = [0]
+    def refresh_capture_options(self, scan_cameras: bool = False) -> None:
+        discovered = discover_camera_indices() if scan_cameras else []
+        if discovered:
+            self.available_cameras = discovered
+        else:
+            preferred = max(0, int(self.settings.camera_index))
+            self.available_cameras = [preferred] if preferred != 0 else [0]
+            if 0 not in self.available_cameras:
+                self.available_cameras.append(0)
         self.available_videos = discover_video_files(VIDEOS_DIR)
         self._sanitize_settings()
 
@@ -133,6 +136,7 @@ class FlappyCVApp:
 
     def _sanitize_settings(self) -> None:
         self.settings.master_volume = max(0.0, min(1.0, self.settings.master_volume))
+        self.settings.camera_index = max(0, int(self.settings.camera_index))
 
         if self.settings.camera_index not in self.available_cameras:
             self.settings.camera_index = self.available_cameras[0]
@@ -145,6 +149,13 @@ class FlappyCVApp:
                 self.settings.video_path = self.available_videos[0]
         else:
             self.settings.capture_mode = CAPTURE_CAMERA
+
+    def _initial_window_size(self) -> tuple[int, int]:
+        if self.settings.capture_mode == CAPTURE_VIDEO and self.settings.video_path:
+            video_size = probe_video_size(self.settings.video_path)
+            if video_size is not None:
+                return video_size
+        return DEFAULT_WINDOW_SIZE
 
     @staticmethod
     def _sanitize_window_size(size: tuple[int, int]) -> tuple[int, int]:

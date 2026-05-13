@@ -65,14 +65,14 @@ class AudioManager:
         if self.enabled:
             pygame.mixer.music.stop()
 
-    def play_sfx(self, key: str) -> None:
+    def play_sfx(self, key: str) -> pygame.mixer.Channel | None:
         if not self.enabled:
-            return
+            return None
         sound = self.sounds.get(key)
         if sound is None:
-            return
+            return None
         sound.set_volume(0.0 if self.muted else self.master_volume)
-        sound.play()
+        return sound.play()
 
     def _apply_volume(self) -> None:
         if not self.enabled:
@@ -81,4 +81,3 @@ class AudioManager:
         pygame.mixer.music.set_volume(effective_volume)
         for sound in self.sounds.values():
             sound.set_volume(effective_volume)
-

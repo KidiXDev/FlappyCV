@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+
 import cv2 as cv
 import pygame
 
@@ -34,13 +36,29 @@ class GameplayScene(Scene):
         self.no_face_seconds = 0.0
         self.manual_move_up = False
         self.manual_move_down = False
+        self.is_dying = False
+        self.death_timer = 0.0
+        self.death_velocity = 0.0
+        self.death_finished = False
+        self.death_sfx_channel: pygame.mixer.Channel | None = None
+        self.death_total_seconds = 0.95
+        self.death_shake_seconds = 0.34
+        self.death_freeze_seconds = 0.08
+        self.rng = random.Random()
         self._reset_round()
 
     def on_enter(self, **kwargs) -> None:
         self._reset_round()
+        self.app.audio.play_bgm()
         self.app.ensure_capture_ready()
 
+    def on_exit(self) -> None:
+        self.app.capture_source.close()
+
     def handle_event(self, event: pygame.event.Event) -> None:
+        if self.is_dying:
+            return
+
         if event.type == pygame.KEYDOWN:
             if event.key == pygame.K_UP:
                 self.manual_move_up = True
@@ -58,6 +76,10 @@ class GameplayScene(Scene):
                 self.manual_move_down = False
 
     def update(self, dt: float) -> None:
+        if self.is_dying:
+            self._update_death_animation(dt)
+            return
+
         if self.paused:
             return
 
@@ -83,32 +105,40 @@ class GameplayScene(Scene):
             self.app.audio.play_sfx("coin")
 
         if self._bird_outside_bounds() or self.pipe_field.collides(self.bird_rect):
-            self.app.audio.play_sfx("death")
-            self.app.finish_game(self.score)
+            self._start_death_sequence()
 
     def draw(self, surface: pygame.Surface) -> None:
+        frame_surface = pygame.Surface(self.app.window_size)
+
         if self.last_frame_surface is not None:
             camera_surface = pygame.transform.smoothscale(self.last_frame_surface, self.app.window_size)
-            surface.blit(camera_surface, (0, 0))
+            frame_surface.blit(camera_surface, (0, 0))
             overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
             overlay.fill((11, 23, 47, 88))
-            surface.blit(overlay, (0, 0))
+            frame_surface.blit(overlay, (0, 0))
         else:
-            draw_gradient(surface, (12, 56, 96), (50, 132, 177))
+            draw_gradient(frame_surface, (12, 56, 96), (50, 132, 177))
 
         for pair in self.pipe_field.pipes:
-            surface.blit(self.pipe_image_top, pair.top)
-            surface.blit(self.pipe_image, pair.bottom)
-        surface.blit(self.bird_image, self.bird_rect)
+            frame_surface.blit(self.pipe_image_top, pair.top)
+            frame_surface.blit(self.pipe_image, pair.bottom)
+        frame_surface.blit(self.bird_image, self.bird_rect)
 
-        self._draw_hud(surface)
+        self._draw_hud(frame_surface)
 
         if self.paused:
-            self._draw_paused_overlay(surface)
-        elif self.no_face_seconds >= 1.0:
+            self._draw_paused_overlay(frame_surface)
+        elif self.no_face_seconds >= 1.0 and not self.is_dying:
             fonts = self.app.assets.fonts
             text = fonts.small.render("Face not detected - adjust camera position.", True, (251, 236, 168))
-            surface.blit(text, text.get_rect(center=(self.window_width // 2, self.window_height - 48)))
+            frame_surface.blit(text, text.get_rect(center=(self.window_width // 2, self.window_height - 48)))
+
+        if self.is_dying:
+            sx, sy = self._death_shake_offset()
+            surface.fill((0, 0, 0))
+            surface.blit(frame_surface, (sx, sy))
+        else:
+            surface.blit(frame_surface, (0, 0))
 
     def _draw_hud(self, surface: pygame.Surface) -> None:
         panel_width = max(240, min(340, int(self.window_width * 0.29)))
@@ -175,6 +205,50 @@ class GameplayScene(Scene):
         self.bird_rect.top = max(0, self.bird_rect.top)
         self.bird_rect.bottom = min(self.window_height, self.bird_rect.bottom)
 
+    def _start_death_sequence(self) -> None:
+        if self.is_dying:
+            return
+        self.is_dying = True
+        self.death_timer = 0.0
+        self.death_velocity = -180.0
+        self.death_finished = False
+        self.paused = False
+        self.manual_move_up = False
+        self.manual_move_down = False
+        self.app.audio.stop_bgm()
+        self.death_sfx_channel = self.app.audio.play_sfx("death")
+
+    def _update_death_animation(self, dt: float) -> None:
+        self.death_timer += dt
+
+        if self.death_timer > self.death_freeze_seconds:
+            self.death_velocity += 1400.0 * dt
+            self.bird_rect.centery += int(self.death_velocity * dt)
+            if self.bird_rect.bottom >= self.window_height:
+                self.bird_rect.bottom = self.window_height
+                self.death_velocity = 0.0
+
+        if self.death_finished:
+            return
+
+        if self.death_sfx_channel is not None:
+            sfx_finished = not self.death_sfx_channel.get_busy()
+            ready_to_transition = self.death_timer >= self.death_freeze_seconds and sfx_finished
+        else:
+            # Fallback when mixer is unavailable or death sfx file is missing.
+            ready_to_transition = self.death_timer >= self.death_total_seconds
+
+        if ready_to_transition:
+            self.death_finished = True
+            self.app.finish_game(self.score)
+
+    def _death_shake_offset(self) -> tuple[int, int]:
+        if self.death_timer >= self.death_shake_seconds:
+            return 0, 0
+        remaining = 1.0 - (self.death_timer / self.death_shake_seconds)
+        amplitude = max(1, int(12 * remaining))
+        return self.rng.randint(-amplitude, amplitude), self.rng.randint(-amplitude, amplitude)
+
     def _update_difficulty(self, dt: float) -> None:
         self.stage_timer += dt
         while self.stage_timer >= STAGE_ADVANCE_SECONDS:
@@ -193,6 +267,11 @@ class GameplayScene(Scene):
         self.no_face_seconds = 0.0
         self.manual_move_up = False
         self.manual_move_down = False
+        self.is_dying = False
+        self.death_timer = 0.0
+        self.death_velocity = 0.0
+        self.death_finished = False
+        self.death_sfx_channel = None
         self.last_frame_surface = None
         self.pipe_field.reset()
         self.bird_rect = self.bird_image.get_rect()

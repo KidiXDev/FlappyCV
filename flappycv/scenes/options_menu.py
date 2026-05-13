@@ -160,7 +160,7 @@ class OptionsScene(Scene):
         self.refresh_button.draw(surface)
 
     def _refresh_devices(self) -> None:
-        self.app.refresh_capture_options()
+        self.app.refresh_capture_options(scan_cameras=True)
         self.camera_values = self.app.available_cameras if self.app.available_cameras else [0]
         self.video_values = self.app.available_videos
         camera_labels = [f"Camera {idx}" for idx in self.camera_values]
@@ -170,7 +170,7 @@ class OptionsScene(Scene):
         self._sync_controls_from_settings()
 
     def _go_back(self) -> None:
-        self.app.set_settings(self.local_settings, reconfigure_capture=True)
+        self.app.set_settings(self.local_settings, reconfigure_capture=False)
         self.app.save_settings()
         self.app.change_scene(self.return_scene)
 
