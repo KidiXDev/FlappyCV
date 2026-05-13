@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 
 import cv2 as cv
@@ -9,9 +10,7 @@ from ..config import (
     BASE_PIPE_SPAWN_SECONDS,
     BASE_PIPE_SPEED,
     MIN_PIPE_SPAWN_SECONDS,
-    PIPE_SPAWN_REDUCTION_PER_STAGE,
-    PIPE_SPEED_PER_STAGE,
-    STAGE_ADVANCE_SECONDS,
+    PIPE_GAP,
 )
 from ..entities import PipeField
 from ..scene_base import Scene
@@ -46,8 +45,7 @@ class GameplayScene(Scene):
         self.pause_overlay.fill((6, 14, 27, 120))
 
         self.score = 0
-        self.stage = 1
-        self.stage_timer = 0.0
+        self.elapsed_seconds = 0.0
         self.spawn_timer = 0.0
         self.paused = False
         self.no_face_seconds = 0.0
@@ -63,6 +61,16 @@ class GameplayScene(Scene):
         self.death_freeze_seconds = 0.08
         self.ground_scroll_x = 0.0
         self.ground_scroll_speed = 210.0
+        self.wind_timer = 0.0
+        self.wind_direction = 0.0
+        self.wind_strength = 0.0
+        self.wind_duration = 0.0
+        self.wind_cooldown = 2.5
+        self.last_marker_y: float | None = None
+        self.marker_velocity = 0.0
+        self.filtered_target_center_y: float | None = None
+        self.jitter_deadzone_px = 4.0
+        self.velocity_noise_cutoff = 0.55
         self.rng = random.Random()
         self._reset_round()
 
@@ -102,20 +110,18 @@ class GameplayScene(Scene):
         if self.paused:
             return
 
+        self.elapsed_seconds += dt
         self._update_capture_and_bird(dt)
-        self._update_difficulty(dt)
+        self._update_wind(dt)
 
-        spawn_interval = max(
-            MIN_PIPE_SPAWN_SECONDS,
-            BASE_PIPE_SPAWN_SECONDS - (self.stage - 1) * PIPE_SPAWN_REDUCTION_PER_STAGE,
-        )
+        spawn_interval = self._current_spawn_interval()
         self.spawn_timer += dt
         while self.spawn_timer >= spawn_interval:
             self.spawn_timer -= spawn_interval
-            self.pipe_field.spawn()
+            self._spawn_pipe_variant()
 
-        speed = BASE_PIPE_SPEED + (self.stage - 1) * PIPE_SPEED_PER_STAGE
-        self.pipe_field.update(speed, dt)
+        speed = self._current_pipe_speed()
+        self.pipe_field.update(speed, dt, self.elapsed_seconds)
         self.ground_scroll_speed = max(140.0, speed * 0.72)
         self._update_ground_scroll(dt)
         self._apply_manual_fallback_input(dt)
@@ -174,13 +180,17 @@ class GameplayScene(Scene):
 
         fonts = self.app.assets.fonts
         score = fonts.heading.render(f"Score: {self.score}", True, (240, 251, 255))
-        stage = fonts.body.render(f"Stage: {self.stage}", True, (207, 231, 248))
+        speed_text = fonts.body.render(f"Speed: {int(self._current_pipe_speed())}", True, (207, 231, 248))
         high = fonts.small.render(f"High Score: {self.app.high_score}", True, (255, 225, 108))
 
         top = panel.top + 12
         surface.blit(score, (panel.left + 16, top))
-        surface.blit(stage, (panel.left + 16, top + score.get_height() + 6))
+        surface.blit(speed_text, (panel.left + 16, top + score.get_height() + 6))
         surface.blit(high, (panel.left + 16, panel.bottom - high.get_height() - 10))
+        if self.wind_direction != 0.0 and self.wind_duration > 0.0:
+            label = "Wind >>" if self.wind_direction > 0 else "<< Wind"
+            gust = fonts.small.render(label, True, (255, 213, 130))
+            surface.blit(gust, (panel.left + 16, panel.bottom + 8))
 
     def _draw_paused_overlay(self, surface: pygame.Surface) -> None:
         surface.blit(self.pause_overlay, (0, 0))
@@ -205,10 +215,13 @@ class GameplayScene(Scene):
 
             marker, landmarks = self.app.face_tracker.nose_y(frame)
             if marker is not None:
+                if self.last_marker_y is not None:
+                    self.marker_velocity = (marker - self.last_marker_y) / max(1e-3, dt)
+                self.last_marker_y = marker
                 if self.smoothed_marker_y is None:
                     self.smoothed_marker_y = marker
                 else:
-                    marker_blend = min(1.0, dt * 9.0)
+                    marker_blend = min(1.0, dt * 18.0)
                     self.smoothed_marker_y += (marker - self.smoothed_marker_y) * marker_blend
             self.last_landmarks = landmarks
 
@@ -224,9 +237,27 @@ class GameplayScene(Scene):
             return
 
         self.no_face_seconds = 0.0
-        target_center_y = (self.smoothed_marker_y - 0.5) * 1.55 * self.play_area_bottom + self.play_area_bottom / 2.0
-        blend = min(1.0, dt * 15.0)
-        self.bird_center_y += (target_center_y - self.bird_center_y) * blend
+        predicted_marker_y = self.smoothed_marker_y + self.marker_velocity * 0.055
+        predicted_marker_y = max(0.0, min(1.0, predicted_marker_y))
+        target_center_y = (predicted_marker_y - 0.5) * 1.5 * self.play_area_bottom + self.play_area_bottom / 2.0
+        if self.wind_direction != 0.0 and self.wind_duration > 0.0:
+            target_center_y += self.wind_direction * self.wind_strength * dt
+
+        if self.filtered_target_center_y is None:
+            self.filtered_target_center_y = target_center_y
+        else:
+            target_delta = target_center_y - self.filtered_target_center_y
+            if abs(target_delta) > self.jitter_deadzone_px:
+                target_filter_blend = min(1.0, dt * 22.0)
+                self.filtered_target_center_y += target_delta * target_filter_blend
+            target_center_y = self.filtered_target_center_y
+
+        movement_delta = target_center_y - self.bird_center_y
+        if abs(movement_delta) < self.jitter_deadzone_px and abs(self.marker_velocity) < self.velocity_noise_cutoff:
+            movement_delta = 0.0
+
+        blend = min(1.0, dt * 24.0)
+        self.bird_center_y += movement_delta * blend
         self._sync_bird_rect_from_float()
 
     def _apply_manual_fallback_input(self, dt: float) -> None:
@@ -286,11 +317,51 @@ class GameplayScene(Scene):
         amplitude = max(1, int(12 * remaining))
         return self.rng.randint(-amplitude, amplitude), self.rng.randint(-amplitude, amplitude)
 
-    def _update_difficulty(self, dt: float) -> None:
-        self.stage_timer += dt
-        while self.stage_timer >= STAGE_ADVANCE_SECONDS:
-            self.stage_timer -= STAGE_ADVANCE_SECONDS
-            self.stage += 1
+    def _update_wind(self, dt: float) -> None:
+        if self.wind_duration > 0.0:
+            self.wind_duration -= dt
+            if self.wind_duration <= 0.0:
+                self.wind_duration = 0.0
+                self.wind_direction = 0.0
+                self.wind_strength = 0.0
+                self.wind_cooldown = self.rng.uniform(3.0, 6.0)
+            return
+
+        self.wind_timer += dt
+        if self.wind_timer >= self.wind_cooldown and self.score >= 4:
+            self.wind_timer = 0.0
+            self.wind_direction = self.rng.choice((-1.0, 1.0))
+            self.wind_strength = self.rng.uniform(150.0, 230.0)
+            self.wind_duration = self.rng.uniform(1.1, 1.7)
+
+    def _current_difficulty(self) -> float:
+        score_factor = min(1.0, self.score / 25.0)
+        time_factor = min(1.0, self.elapsed_seconds / 80.0)
+        return min(1.0, score_factor * 0.72 + time_factor * 0.48)
+
+    def _current_spawn_interval(self) -> float:
+        difficulty = self._current_difficulty()
+        return max(MIN_PIPE_SPAWN_SECONDS, BASE_PIPE_SPAWN_SECONDS - difficulty * 0.78)
+
+    def _current_pipe_speed(self) -> float:
+        difficulty = self._current_difficulty()
+        return BASE_PIPE_SPEED + difficulty * 185.0
+
+    def _current_pipe_gap(self) -> int:
+        difficulty = self._current_difficulty()
+        dynamic_gap = int(round(PIPE_GAP - difficulty * 54.0))
+        return max(178, dynamic_gap)
+
+    def _spawn_pipe_variant(self) -> None:
+        gap = self._current_pipe_gap()
+        difficulty = self._current_difficulty()
+        wave_chance = 0.15 + difficulty * 0.30
+        if self.score >= 6 and self.rng.random() < wave_chance:
+            wave_amp = self.rng.uniform(12.0, 34.0 + difficulty * 26.0)
+            wave_speed = self.rng.uniform(1.4, 2.6)
+            self.pipe_field.spawn(gap=gap, wave_amp=wave_amp, wave_speed=wave_speed)
+        else:
+            self.pipe_field.spawn(gap=gap)
 
     def _bird_outside_bounds(self) -> bool:
         return self.bird_rect.top <= 0 or self.bird_rect.bottom >= self.play_area_bottom
@@ -320,8 +391,7 @@ class GameplayScene(Scene):
 
     def _reset_round(self) -> None:
         self.score = 0
-        self.stage = 1
-        self.stage_timer = 0.0
+        self.elapsed_seconds = 0.0
         self.spawn_timer = 0.0
         self.paused = False
         self.no_face_seconds = 0.0
@@ -333,7 +403,15 @@ class GameplayScene(Scene):
         self.death_finished = False
         self.death_sfx_channel = None
         self.ground_scroll_x = 0.0
+        self.wind_timer = 0.0
+        self.wind_direction = 0.0
+        self.wind_strength = 0.0
+        self.wind_duration = 0.0
+        self.wind_cooldown = self.rng.uniform(2.5, 4.2)
         self.smoothed_marker_y = None
+        self.last_marker_y = None
+        self.marker_velocity = 0.0
+        self.filtered_target_center_y = None
         self.last_frame_seq = -1
         self.last_landmarks = None
         self.last_frame_surface = None
