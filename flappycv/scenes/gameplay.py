@@ -37,6 +37,9 @@ class GameplayScene(Scene):
         self.pipe_image_top = pygame.transform.flip(self.pipe_image, False, True)
         self.pipe_field = PipeField(self.pipe_image.get_rect(), (self.window_width, self.play_area_bottom))
         self.bird_rect = self.bird_base_image.get_rect()
+        self.bird_base_center_x = float(self.window_width // 6)
+        self.bird_center_x = float(self.bird_rect.centerx)
+        self.bird_horizontal_velocity = 0.0
         self.bird_center_y = float(self.bird_rect.centery)
         self.smoothed_marker_y: float | None = None
 
@@ -135,6 +138,7 @@ class GameplayScene(Scene):
 
         self._update_wind(dt)
         self._update_capture_and_bird(dt)
+        self._update_horizontal_wind(dt)
 
         spawn_interval = self._current_spawn_interval()
         self.spawn_timer += dt
@@ -278,9 +282,6 @@ class GameplayScene(Scene):
         predicted_marker_y = self.smoothed_marker_y + self.marker_velocity * self.marker_prediction_seconds
         predicted_marker_y = max(0.0, min(1.0, predicted_marker_y))
         target_center_y = (predicted_marker_y - 0.5) * 1.5 * self.play_area_bottom + self.play_area_bottom / 2.0
-        if self.wind_direction != 0.0 and self.wind_duration > 0.0:
-            target_center_y += self.wind_force * dt
-
         if self.filtered_target_center_y is None:
             self.filtered_target_center_y = target_center_y
         else:
@@ -328,6 +329,7 @@ class GameplayScene(Scene):
         self.manual_move_up = False
         self.manual_move_down = False
         self.bird_follow_velocity = 0.0
+        self.bird_horizontal_velocity = 0.0
         self.app.audio.stop_bgm()
         self.death_sfx_channel = self.app.audio.play_sfx("death")
         self.game_particles.emit(
@@ -408,14 +410,46 @@ class GameplayScene(Scene):
         self.wind_timer += dt
         if self.wind_timer >= self.wind_cooldown and self.score >= 3:
             self.wind_timer = 0.0
-            self.wind_direction = self.rng.choice((-1.0, 1.0))
+            self.wind_direction = 1.0
             difficulty = self._current_difficulty()
-            self.wind_strength = self.rng.uniform(260.0, 340.0) + difficulty * 170.0
+            max_offset = self._wind_max_offset_limit()
+            min_offset = max(46.0, max_offset * 0.62)
+            self.wind_strength = self.rng.uniform(min_offset, max_offset)
             self.wind_total_duration = self.rng.uniform(2.6, 4.2) + difficulty * 0.8
             self.wind_duration = self.wind_total_duration
             self.wind_elapsed = 0.0
             self.wind_force = 0.0
             self.wind_intensity = 0.0
+
+    def _update_horizontal_wind(self, dt: float) -> None:
+        base_x = self.bird_base_center_x
+        if self.wind_duration > 0.0 and self.wind_intensity > 0.0:
+            if self.wind_direction > 0.0:
+                # Right wind pushes bird right, capped by this gust's strength.
+                target_x = base_x + self.wind_force
+                spring = 42.0
+                damping = 16.0
+            else:
+                # Left wind can only pull back to base lane, never past it.
+                target_x = base_x
+                pull_factor = 1.18 + self.wind_intensity * 0.72
+                spring = 48.0 * pull_factor
+                damping = 18.0 * pull_factor
+        else:
+            target_x = base_x
+            spring = 34.0
+            damping = 14.0
+
+        accel = (target_x - self.bird_center_x) * spring - self.bird_horizontal_velocity * damping
+        self.bird_horizontal_velocity += accel * dt
+        self.bird_horizontal_velocity = max(-460.0, min(460.0, self.bird_horizontal_velocity))
+        self.bird_center_x += self.bird_horizontal_velocity * dt
+        self._sync_bird_rect_from_float()
+
+    def _wind_max_offset_limit(self) -> float:
+        center_right_room = max(40.0, (self.window_width * 0.5 - self.bird_base_center_x) * 0.78)
+        hard_cap = self.window_width * 0.22
+        return max(72.0, min(center_right_room, hard_cap))
 
     def _current_difficulty(self) -> float:
         score_factor = min(1.0, self.score / 25.0)
@@ -482,6 +516,11 @@ class GameplayScene(Scene):
         pygame.draw.rect(surface, (255, 236, 167, 68), shade)
 
     def _sync_bird_rect_from_float(self, clamp_to_playfield: bool = True) -> None:
+        min_x = self.bird_base_center_x
+        max_x = self.bird_base_center_x + self._wind_max_offset_limit()
+        self.bird_center_x = max(min_x, min(max_x, self.bird_center_x))
+        self.bird_rect.centerx = int(round(self.bird_center_x))
+
         half_h = self.bird_rect.height / 2.0
         min_center = half_h
         max_center = self.play_area_bottom - half_h if clamp_to_playfield else self.window_height - half_h
@@ -518,6 +557,7 @@ class GameplayScene(Scene):
         self.last_marker_y = None
         self.marker_velocity = 0.0
         self.bird_follow_velocity = 0.0
+        self.bird_horizontal_velocity = 0.0
         self.filtered_target_center_y = None
         self.last_frame_seq = -1
         self.last_landmarks = None
@@ -532,7 +572,9 @@ class GameplayScene(Scene):
         self.ambient_particles.clear()
         self.pipe_field.reset()
         self.bird_rect = self.bird_base_image.get_rect()
-        self.bird_rect.center = (self.window_width // 6, self.window_height // 2)
+        self.bird_base_center_x = float(self.window_width // 6)
+        self.bird_center_x = self.bird_base_center_x
+        self.bird_rect.center = (int(round(self.bird_base_center_x)), self.window_height // 2)
         self.bird_center_y = float(self.bird_rect.centery)
         self.bird_image = self.bird_base_image
         self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
