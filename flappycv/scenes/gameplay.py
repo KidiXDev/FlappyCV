@@ -209,25 +209,31 @@ class GameplayScene(Scene):
             surface.blit(frame_surface, (0, 0))
 
     def _draw_hud(self, surface: pygame.Surface) -> None:
-        panel_width = max(240, min(340, int(self.window_width * 0.29)))
-        panel_height = max(112, min(152, int(self.window_height * 0.20)))
+        px, py = 20, 20
+        panel_width = 200
+        panel_height = 120
         panel = pygame.Rect(20, 20, panel_width, panel_height)
-        draw_panel(surface, panel, alpha=168)
+        
+        draw_panel(surface, panel, alpha=160)
 
         fonts = self.app.assets.fonts
-        score = fonts.heading.render(f"Score: {self.score}", True, (240, 251, 255))
-        speed_text = fonts.body.render(f"Speed: {int(self._current_pipe_speed())}", True, (207, 231, 248))
-        high = fonts.small.render(f"High Score: {self.app.high_score}", True, (255, 225, 108))
+        score_txt = fonts.heading.render(f"{self.score}", True, (255, 255, 255))
+        label_txt = fonts.small.render("SCORE", True, (160, 210, 255))
+        high_label = fonts.small.render(f"BEST: {self.app.high_score}", True, (255, 220, 100))
+        
+        # Fixed vertical spacing to prevent overlap
+        surface.blit(label_txt, (panel.left + px, panel.top + py))
+        surface.blit(score_txt, (panel.left + px, panel.top + py + 20))
+        surface.blit(high_label, (panel.left + px, panel.bottom - py - high_label.get_height()))
 
-        top = panel.top + 12
-        surface.blit(score, (panel.left + 16, top))
-        surface.blit(speed_text, (panel.left + 16, top + score.get_height() + 6))
-        surface.blit(high, (panel.left + 16, panel.bottom - high.get_height() - 10))
         if self.wind_direction != 0.0 and self.wind_duration > 0.0:
-            label = "Wind >>" if self.wind_direction > 0 else "<< Wind"
-            label = f"{label} {int(self.wind_intensity * 100):02d}%"
-            gust = fonts.small.render(label, True, (255, 213, 130))
-            surface.blit(gust, (panel.left + 16, panel.bottom + 8))
+            # Wind indicator
+            indicator_rect = pygame.Rect(panel.left, panel.bottom + 10, panel_width, 30)
+            draw_panel(surface, indicator_rect, alpha=140)
+            
+            label = "WIND >>" if self.wind_direction > 0 else "<< WIND"
+            gust = fonts.small.render(f"{label} {int(self.wind_intensity * 100)}%", True, (255, 200, 100))
+            surface.blit(gust, gust.get_rect(center=indicator_rect.center))
 
     def _draw_paused_overlay(self, surface: pygame.Surface) -> None:
         surface.blit(self.pause_overlay, (0, 0))

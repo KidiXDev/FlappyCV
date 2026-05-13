@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import pygame
 
 from ..scene_base import Scene
@@ -29,28 +30,36 @@ class MainMenuScene(Scene):
 
     def update(self, dt: float) -> None:
         self.tick_seconds += dt
+        for button in self.buttons:
+            button.update(dt)
 
     def draw(self, surface: pygame.Surface) -> None:
         draw_menu_backdrop(surface, self.tick_seconds)
-        draw_panel(surface, self.panel_rect, alpha=170)
+        draw_panel(surface, self.panel_rect, alpha=190)
 
         title_font = self.app.assets.fonts.title
         heading_font = self.app.assets.fonts.heading
         body_font = self.app.assets.fonts.body
         small_font = self.app.assets.fonts.small
 
-        title = title_font.render("Flappy Bird CV", True, (238, 250, 255))
-        subtitle = body_font.render("Face Controlled Edition", True, (188, 230, 255))
-        highscore = heading_font.render(f"High Score: {self.app.high_score}", True, (255, 225, 108))
+        # Animated Title
+        title_y_offset = math.sin(self.tick_seconds * 2.5) * 8
+        title_text = "Flappy Bird CV"
+        title = title_font.render(title_text, True, (255, 255, 255))
+        
+        title_rect = title.get_rect(center=(self.panel_rect.centerx, self.title_y + title_y_offset))
+        surface.blit(title, title_rect)
+        
+        subtitle = body_font.render("Face Controlled Edition", True, (160, 220, 255))
+        surface.blit(subtitle, subtitle.get_rect(center=(self.panel_rect.centerx, self.subtitle_y + title_y_offset * 0.5)))
 
-        surface.blit(title, title.get_rect(center=(self.panel_rect.centerx, self.title_y)))
-        surface.blit(subtitle, subtitle.get_rect(center=(self.panel_rect.centerx, self.subtitle_y)))
+        highscore = heading_font.render(f"High Score: {self.app.high_score}", True, (255, 220, 80))
         surface.blit(highscore, highscore.get_rect(center=(self.panel_rect.centerx, self.highscore_y)))
 
         for button in self.buttons:
             button.draw(surface)
 
-        footer = small_font.render("Move your head to control the bird", True, (208, 235, 255))
+        footer = small_font.render("Move your head to control the bird", True, (180, 210, 240))
         surface.blit(footer, footer.get_rect(center=(self.panel_rect.centerx, self.footer_y)))
 
     def _build_layout(self) -> None:
@@ -60,10 +69,10 @@ class MainMenuScene(Scene):
         self.panel_rect = pygame.Rect(0, 0, panel_width, panel_height)
         self.panel_rect.center = (width // 2, height // 2)
 
-        self.title_y = self.panel_rect.top + int(panel_height * 0.18)
-        self.subtitle_y = self.panel_rect.top + int(panel_height * 0.29)
-        self.highscore_y = self.panel_rect.top + int(panel_height * 0.39)
-        self.footer_y = self.panel_rect.bottom - int(panel_height * 0.07)
+        self.title_y = self.panel_rect.top + 60
+        self.subtitle_y = self.panel_rect.top + 110
+        self.highscore_y = self.panel_rect.top + 154
+        self.footer_y = self.panel_rect.bottom - 60
 
         button_area_top = self.panel_rect.top + int(panel_height * 0.46)
         button_area_bottom = self.panel_rect.bottom - int(panel_height * 0.13)
@@ -74,8 +83,8 @@ class MainMenuScene(Scene):
         button_height = max(44, min(56, button_height))
 
         body_font = self.app.assets.fonts.body
-        button_width = self.panel_rect.width - 120
-        button_x = self.panel_rect.left + 60
+        button_width = self.panel_rect.width - 160
+        button_x = self.panel_rect.left + 80
 
         first_y = button_area_top + max(0, (button_area_height - (button_height * 3 + button_gap * 2)) // 2)
         self.buttons = [

@@ -22,13 +22,13 @@ class OptionsScene(Scene):
         self.panel.center = (width // 2, height // 2)
 
         body_font = self.app.assets.fonts.body
-        row_left = self.panel.left + 42
-        row_right = self.panel.right - 42
-        control_w = row_right - (row_left + 280)
-        self.value_x = row_left + 280
+        row_left = self.panel.left + 64
+        row_right = self.panel.right - 64
+        self.value_x = row_left + 300
+        control_w = row_right - self.value_x
         row_h = 46
         row_gap = 54
-        first_row_y = self.panel.top + 126
+        first_row_y = self.panel.top + 134
 
         self.volume_slider = Slider(
             pygame.Rect(self.value_x, first_row_y, control_w, row_h),
@@ -82,7 +82,7 @@ class OptionsScene(Scene):
             callback=self._on_video_changed,
         )
 
-        button_y = self.panel.bottom - 86
+        button_y = self.panel.bottom - 116
         self.back_button = Button(
             pygame.Rect(self.panel.left + 42, button_y, 220, 52),
             "Back",
@@ -118,18 +118,27 @@ class OptionsScene(Scene):
 
     def update(self, dt: float) -> None:
         self.tick_seconds += dt
+        self.volume_slider.update(dt)
+        self.mute_toggle.update(dt)
+        self.landmarks_toggle.update(dt)
+        self.fps_toggle.update(dt)
+        self.capture_mode_selector.update(dt)
+        self.camera_selector.update(dt)
+        self.video_selector.update(dt)
+        self.back_button.update(dt)
+        self.refresh_button.update(dt)
 
     def draw(self, surface: pygame.Surface) -> None:
         draw_menu_backdrop(surface, self.tick_seconds)
-        draw_panel(surface, self.panel, alpha=182)
+        draw_panel(surface, self.panel, alpha=195)
 
         fonts = self.app.assets.fonts
         title = fonts.heading.render("Options", True, (237, 250, 255))
         surface.blit(title, title.get_rect(center=(self.panel.centerx, self.panel.top + 64)))
 
         label_color = (209, 235, 250)
-        row_left = self.panel.left + 42
-        first_row_y = self.panel.top + 126
+        row_left = self.panel.left + 64
+        first_row_y = self.panel.top + 134
         row_gap = 54
         labels = [
             "Master Volume",
