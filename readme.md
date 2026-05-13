@@ -1,77 +1,79 @@
-# Flappy Bird CV 🐦💻
+# Flappy Bird CV
 
-A modern, interactive Flappy Bird clone where your **face** is the controller. Using Computer Vision and MediaPipe Face Mesh, this game tracks your head movement to navigate the bird through obstacles.
+A modular Flappy Bird game controlled by face tracking (MediaPipe + OpenCV), now structured as a reusable game package with scene management, persistent settings, and binary high-score storage.
 
-> [!IMPORTANT]
-> This project is a **heavily modified** version of the original code from [pr28416/FlappyBirdCV](https://github.com/pr28416/FlappyBirdCV).
+## Features
 
----
+- Main menu, options menu, gameplay scene, and game-over scene
+- Head-tracking controls using nose landmark position
+- BGM and SFX with global volume slider + mute toggle
+- Camera or video capture source selection
+- Device rescan and automatic fallback if a source is unavailable
+- Persistent high score in binary format (`flappycv/data/highscore.dat`)
+- Persistent settings in binary format (`flappycv/data/settings.dat`)
+- Optional face mesh overlay during gameplay
 
-## 🌟 Features
+## Project Structure
 
-- **Hands-Free Control**: Use your head movement (tracked via nose tip) to control the bird's vertical position.
-- **Real-Time Processing**: Leverages MediaPipe Face Mesh for high-performance, low-latency tracking.
-- **Dynamic Difficulty**: The game gets harder as you progress, with pipes spawning faster across different stages.
-- **Visual Feedback**: Real-time overlay of the game on your camera feed.
-- **Score System**: Track your progress with a live score and stage counter.
+```text
+flappycv/
+  assets.py          # Fonts + sprite loading
+  audio.py           # BGM/SFX control
+  capture.py         # Camera/video capture discovery + reading
+  config.py          # Constants + settings dataclass
+  entities.py        # Bird/pipe gameplay entities
+  game.py            # Main app + scene switching
+  scene_base.py      # Base scene interface
+  storage.py         # Binary persistence (settings + high score)
+  tracker.py         # MediaPipe face tracking wrapper
+  visuals.py         # Background/panel rendering helpers
+  data/              # Runtime binary files
+  scenes/
+    main_menu.py
+    options_menu.py
+    gameplay.py
+    game_over.py
+  ui/
+    controls.py      # Button, slider, toggle, selector
+main.py              # Thin entrypoint
+assets/
+  sprites/
+  audio/
+  videos/            # Optional local video files for "Video Capture"
+```
 
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-Ensure you have Python installed. Then, install the necessary dependencies:
+## Setup
 
 ```bash
 pip install -r requirements.txt
+python main.py
 ```
 
-### Installation
+## Controls
 
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/KidiXDev/FlappyCV.git
-   cd FlappyCV
-   ```
+- Menu navigation: mouse
+- Gameplay:
+  - Move head up/down to move bird
+  - `↑` / `↓` keyboard fallback movement
+  - `P` to pause/unpause
+  - `ESC` to return to main menu
 
-2. Run the game:
-   ```bash
-   python main.py
-   ```
+## Video Capture Mode
 
----
+If you want to use a video file instead of a webcam:
 
-## 🎮 How to Play
+1. Put files (`.mp4`, `.avi`, `.mov`, `.mkv`, `.wmv`) inside `assets/videos/`.
+2. Open **Options**.
+3. Change **Capture Source** to **Video File**.
+4. Select a file from **Video Capture**.
 
-1. **Position yourself**: Make sure you are in a well-lit area and your face is visible to the webcam.
-2. **Move your head**: The bird follows the movement of your nose.
-   - **Move up**: The bird goes up.
-   - **Move down**: The bird goes down.
-3. **Avoid obstacles**: Navigate through the gaps in the pipes.
-4. **Survive**: As the stage increases, pipes will spawn more frequently.
+## Dependencies
 
-> [!TIP]
-> If the game doesn't detect your camera, you might need to change the camera index in `main.py` at line `14`:
-> `VID_CAP = cv.VideoCapture(0)` (Change `1` to `0` or another index).
+- `pygame`
+- `opencv-python`
+- `opencv-contrib-python`
+- `mediapipe`
 
----
+## License
 
-## 🛠️ Built With
-
-- **[Pygame](https://www.pygame.org/)**: Game engine and rendering.
-- **[MediaPipe](https://mediapipe.dev/)**: Face Mesh tracking.
-- **[OpenCV](https://opencv.org/)**: Camera input and image processing.
-
----
-
-## 📜 Credits
-
-- **Original Concept**: [pr28416/FlappyBirdCV](https://github.com/pr28416/FlappyBirdCV)
-- **Modifications**: Heavily optimized, UI improvements, and logic refactoring by KidiXDev.
-
----
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT License. See [LICENSE](LICENSE).

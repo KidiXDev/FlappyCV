@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pygame
+
+from .assets import AssetBank
+from .audio import AudioManager
+from .capture import CaptureSource, discover_camera_indices, discover_video_files
+from .config import (
+    CAPTURE_CAMERA,
+    CAPTURE_VIDEO,
+    FPS,
+    VIDEOS_DIR,
+    DEFAULT_WINDOW_SIZE,
+    MIN_WINDOW_SIZE,
+    MAX_WINDOW_SIZE,
+    GameSettings,
+)
+from .scenes.game_over import GameOverScene
+from .scenes.gameplay import GameplayScene
+from .scenes.main_menu import MainMenuScene
+from .scenes.options_menu import OptionsScene
+from .storage import HighScoreStore, SettingsStore
+from .tracker import FaceTracker
+
+
+class FlappyCVApp:
+    def __init__(self) -> None:
+        pygame.init()
+        pygame.display.set_caption("Flappy Bird CV")
+
+        self.settings_store = SettingsStore()
+        self.high_score_store = HighScoreStore()
+        self.settings = self.settings_store.load()
+        self.high_score = self.high_score_store.load()
+
+        self.available_cameras: list[int] = []
+        self.available_videos: list[str] = []
+        self.refresh_capture_options()
+
+        self.capture_source = CaptureSource()
+        self.capture_source.configure(self.settings)
+        detected_size = self.capture_source.frame_size()
+        self.window_size = self._sanitize_window_size(detected_size)
+
+        self.screen = pygame.display.set_mode(self.window_size)
+        self.clock = pygame.time.Clock()
+        self.running = True
+
+        self.assets = AssetBank(self.window_size)
+        self.audio = AudioManager()
+        self.audio.apply_settings(self.settings)
+        self.audio.play_bgm()
+        self.face_tracker = FaceTracker()
+
+        self._scene_instances = {
+            "main_menu": MainMenuScene(self),
+            "options": OptionsScene(self),
+            "gameplay": GameplayScene(self),
+            "game_over": GameOverScene(self),
+        }
+        self.current_scene = None
+        self.change_scene("main_menu")
+
+    def run(self) -> None:
+        while self.running:
+            dt = self.clock.tick(FPS) / 1000.0
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.request_quit()
+                    break
+                if self.current_scene is not None:
+                    self.current_scene.handle_event(event)
+
+            if not self.running:
+                break
+            if self.current_scene is not None:
+                self.current_scene.update(dt)
+                self.current_scene.draw(self.screen)
+            pygame.display.flip()
+
+        self.shutdown()
+
+    def change_scene(self, name: str, **kwargs) -> None:
+        next_scene = self._scene_instances[name]
+        if self.current_scene is not None:
+            self.current_scene.on_exit()
+        self.current_scene = next_scene
+        self.current_scene.on_enter(**kwargs)
+
+    def start_game(self) -> None:
+        self.change_scene("gameplay")
+
+    def finish_game(self, score: int) -> None:
+        score = max(0, int(score))
+        new_high_score = score > self.high_score
+        if new_high_score:
+            self.high_score = score
+            self.high_score_store.save(self.high_score)
+        self.change_scene("game_over", score=score, new_high_score=new_high_score)
+
+    def request_quit(self) -> None:
+        self.running = False
+
+    def shutdown(self) -> None:
+        self.capture_source.close()
+        self.face_tracker.close()
+        pygame.quit()
+
+    def ensure_capture_ready(self) -> None:
+        self.capture_source.configure(self.settings)
+
+    def refresh_capture_options(self) -> None:
+        self.available_cameras = discover_camera_indices()
+        if not self.available_cameras:
+            self.available_cameras = [0]
+        self.available_videos = discover_video_files(VIDEOS_DIR)
+        self._sanitize_settings()
+
+    def preview_audio(self, candidate: GameSettings) -> None:
+        self.audio.apply_settings(candidate)
+
+    def set_settings(self, settings: GameSettings, reconfigure_capture: bool = False) -> None:
+        self.settings = replace(settings)
+        self._sanitize_settings()
+        self.audio.apply_settings(self.settings)
+        if reconfigure_capture:
+            self.capture_source.configure(self.settings)
+
+    def save_settings(self) -> None:
+        self.settings_store.save(self.settings)
+
+    def _sanitize_settings(self) -> None:
+        self.settings.master_volume = max(0.0, min(1.0, self.settings.master_volume))
+
+        if self.settings.camera_index not in self.available_cameras:
+            self.settings.camera_index = self.available_cameras[0]
+
+        if self.settings.capture_mode == CAPTURE_VIDEO:
+            if not self.available_videos:
+                self.settings.capture_mode = CAPTURE_CAMERA
+                self.settings.video_path = ""
+            elif self.settings.video_path not in self.available_videos:
+                self.settings.video_path = self.available_videos[0]
+        else:
+            self.settings.capture_mode = CAPTURE_CAMERA
+
+    @staticmethod
+    def _sanitize_window_size(size: tuple[int, int]) -> tuple[int, int]:
+        width, height = float(size[0]), float(size[1])
+        if width <= 0 or height <= 0:
+            return DEFAULT_WINDOW_SIZE
+
+        min_width, min_height = MIN_WINDOW_SIZE
+        max_width, max_height = MAX_WINDOW_SIZE
+
+        scale_up = max(min_width / width, min_height / height, 1.0)
+        width *= scale_up
+        height *= scale_up
+
+        scale_down = max(width / max_width, height / max_height, 1.0)
+        width /= scale_down
+        height /= scale_down
+
+        return int(round(width)), int(round(height))

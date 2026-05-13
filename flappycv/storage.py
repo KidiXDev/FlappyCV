@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+
+from .config import (
+    CAPTURE_CAMERA,
+    CAPTURE_VIDEO,
+    GameSettings,
+    HIGH_SCORE_FILE,
+    SETTINGS_FILE,
+)
+
+SETTINGS_MAGIC = b"FBST"
+SETTINGS_VERSION = 1
+SETTINGS_FORMAT = "<4sBfBBBhH"
+
+HIGH_SCORE_MAGIC = b"FBHS"
+HIGH_SCORE_VERSION = 1
+HIGH_SCORE_FORMAT = "<4sBI"
+
+
+class SettingsStore:
+    def __init__(self, path: Path = SETTINGS_FILE):
+        self.path = path
+
+    def load(self) -> GameSettings:
+        if not self.path.exists():
+            return GameSettings()
+
+        try:
+            raw = self.path.read_bytes()
+            header_size = struct.calcsize(SETTINGS_FORMAT)
+            if len(raw) < header_size:
+                return GameSettings()
+
+            unpacked = struct.unpack(SETTINGS_FORMAT, raw[:header_size])
+            magic, version, volume, muted, mode, show_landmarks, camera_index, path_len = unpacked
+            if magic != SETTINGS_MAGIC or version != SETTINGS_VERSION:
+                return GameSettings()
+
+            path_start = header_size
+            path_end = path_start + path_len
+            if path_end > len(raw):
+                return GameSettings()
+
+            video_path = raw[path_start:path_end].decode("utf-8", errors="ignore")
+            capture_mode = CAPTURE_CAMERA if mode == 0 else CAPTURE_VIDEO
+            return GameSettings(
+                master_volume=max(0.0, min(1.0, float(volume))),
+                muted=bool(muted),
+                capture_mode=capture_mode,
+                camera_index=int(camera_index),
+                video_path=video_path,
+                show_landmarks=bool(show_landmarks),
+            )
+        except Exception:
+            return GameSettings()
+
+    def save(self, settings: GameSettings) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        mode = 0 if settings.capture_mode == CAPTURE_CAMERA else 1
+        video_path_bytes = settings.video_path.encode("utf-8", errors="ignore")
+        payload = struct.pack(
+            SETTINGS_FORMAT,
+            SETTINGS_MAGIC,
+            SETTINGS_VERSION,
+            max(0.0, min(1.0, settings.master_volume)),
+            int(bool(settings.muted)),
+            mode,
+            int(bool(settings.show_landmarks)),
+            int(settings.camera_index),
+            len(video_path_bytes),
+        )
+        self.path.write_bytes(payload + video_path_bytes)
+
+
+class HighScoreStore:
+    def __init__(self, path: Path = HIGH_SCORE_FILE):
+        self.path = path
+
+    def load(self) -> int:
+        if not self.path.exists():
+            return 0
+
+        try:
+            raw = self.path.read_bytes()
+            expected_size = struct.calcsize(HIGH_SCORE_FORMAT)
+            if len(raw) < expected_size:
+                return 0
+            magic, version, value = struct.unpack(HIGH_SCORE_FORMAT, raw[:expected_size])
+            if magic != HIGH_SCORE_MAGIC or version != HIGH_SCORE_VERSION:
+                return 0
+            return int(value)
+        except Exception:
+            return 0
+
+    def save(self, score: int) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        score = max(0, int(score))
+        payload = struct.pack(HIGH_SCORE_FORMAT, HIGH_SCORE_MAGIC, HIGH_SCORE_VERSION, score)
+        self.path.write_bytes(payload)
+

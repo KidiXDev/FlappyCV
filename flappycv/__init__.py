@@ -1,0 +1,2 @@
+"""Flappy Bird CV package."""
+

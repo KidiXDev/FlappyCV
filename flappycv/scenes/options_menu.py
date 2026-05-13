@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pygame
+
+from ..config import CAPTURE_CAMERA, CAPTURE_VIDEO
+from ..scene_base import Scene
+from ..ui.controls import Button, Selector, Slider, Toggle
+from ..visuals import draw_menu_backdrop, draw_panel
+
+
+class OptionsScene(Scene):
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        self.return_scene = "main_menu"
+        self.local_settings = replace(self.app.settings)
+        self.tick_seconds = 0.0
+
+        width, height = self.app.window_size
+        self.panel = pygame.Rect(0, 0, min(760, width - 80), min(620, height - 80))
+        self.panel.center = (width // 2, height // 2)
+
+        body_font = self.app.assets.fonts.body
+        row_left = self.panel.left + 42
+        row_right = self.panel.right - 42
+        control_w = row_right - (row_left + 280)
+        self.value_x = row_left + 280
+        row_h = 46
+        row_gap = 70
+        first_row_y = self.panel.top + 142
+
+        self.volume_slider = Slider(
+            pygame.Rect(self.value_x, first_row_y, control_w, row_h),
+            value=self.local_settings.master_volume,
+            callback=self._on_volume_changed,
+        )
+        self.mute_toggle = Toggle(
+            pygame.Rect(self.value_x, first_row_y + row_gap, 96, 42),
+            value=self.local_settings.muted,
+            callback=self._on_mute_changed,
+        )
+        self.landmarks_toggle = Toggle(
+            pygame.Rect(self.value_x, first_row_y + row_gap * 2, 96, 42),
+            value=self.local_settings.show_landmarks,
+            callback=self._on_landmarks_changed,
+        )
+
+        self.capture_mode_selector = Selector(
+            pygame.Rect(self.value_x, first_row_y + row_gap * 3, control_w, row_h),
+            items=["Camera", "Video File"],
+            selected_index=0 if self.local_settings.capture_mode == CAPTURE_CAMERA else 1,
+            callback=self._on_capture_mode_changed,
+        )
+
+        self.camera_values = self.app.available_cameras if self.app.available_cameras else [0]
+        camera_labels = [f"Camera {idx}" for idx in self.camera_values]
+        camera_selected = 0
+        if self.local_settings.camera_index in self.camera_values:
+            camera_selected = self.camera_values.index(self.local_settings.camera_index)
+        self.camera_selector = Selector(
+            pygame.Rect(self.value_x, first_row_y + row_gap * 4, control_w, row_h),
+            items=camera_labels,
+            selected_index=camera_selected,
+            callback=self._on_camera_changed,
+        )
+
+        self.video_values = self.app.available_videos
+        video_labels = [self._trim_video_label(path) for path in self.video_values] if self.video_values else ["No videos found"]
+        video_selected = 0
+        if self.local_settings.video_path in self.video_values:
+            video_selected = self.video_values.index(self.local_settings.video_path)
+        self.video_selector = Selector(
+            pygame.Rect(self.value_x, first_row_y + row_gap * 5, control_w, row_h),
+            items=video_labels,
+            selected_index=video_selected,
+            callback=self._on_video_changed,
+        )
+
+        button_y = self.panel.bottom - 86
+        self.back_button = Button(
+            pygame.Rect(self.panel.left + 42, button_y, 220, 52),
+            "Back",
+            body_font,
+            callback=self._go_back,
+        )
+        self.refresh_button = Button(
+            pygame.Rect(self.panel.right - 262, button_y, 220, 52),
+            "Rescan Devices",
+            body_font,
+            callback=self._refresh_devices,
+        )
+
+    def on_enter(self, **kwargs) -> None:
+        self.return_scene = kwargs.get("return_scene", "main_menu")
+        self.local_settings = replace(self.app.settings)
+        self._sync_controls_from_settings()
+
+    def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.KEYUP and event.key == pygame.K_ESCAPE:
+            self._go_back()
+            return
+
+        self.volume_slider.handle_event(event)
+        self.mute_toggle.handle_event(event)
+        self.landmarks_toggle.handle_event(event)
+        self.capture_mode_selector.handle_event(event)
+        self.camera_selector.handle_event(event)
+        self.video_selector.handle_event(event)
+        self.back_button.handle_event(event)
+        self.refresh_button.handle_event(event)
+
+    def update(self, dt: float) -> None:
+        self.tick_seconds += dt
+
+    def draw(self, surface: pygame.Surface) -> None:
+        draw_menu_backdrop(surface, self.tick_seconds)
+        draw_panel(surface, self.panel, alpha=182)
+
+        fonts = self.app.assets.fonts
+        title = fonts.heading.render("Options", True, (237, 250, 255))
+        surface.blit(title, title.get_rect(center=(self.panel.centerx, self.panel.top + 64)))
+
+        label_color = (209, 235, 250)
+        row_left = self.panel.left + 42
+        first_row_y = self.panel.top + 142
+        row_gap = 70
+        labels = [
+            "Master Volume",
+            "Mute",
+            "Show Face Mesh",
+            "Capture Source",
+            "Camera Device",
+            "Video Capture",
+        ]
+        for index, label in enumerate(labels):
+            text = fonts.body.render(label, True, label_color)
+            y = first_row_y + row_gap * index + 14
+            surface.blit(text, (row_left, y))
+
+        self.volume_slider.draw(surface)
+        vol_text = fonts.small.render(f"{int(self.local_settings.master_volume * 100)}%", True, (255, 243, 196))
+        surface.blit(vol_text, (self.volume_slider.rect.right + 8, self.volume_slider.rect.top + 10))
+
+        self.mute_toggle.draw(surface)
+        self.landmarks_toggle.draw(surface)
+        self.capture_mode_selector.draw(surface, fonts.body)
+
+        if self.local_settings.capture_mode == CAPTURE_CAMERA:
+            self.camera_selector.draw(surface, fonts.body)
+            hint = "Using a live camera stream."
+        else:
+            self.video_selector.draw(surface, fonts.body)
+            hint = "Drop video files in assets/videos to select here."
+
+        hint_text = fonts.small.render(hint, True, (186, 222, 247))
+        surface.blit(hint_text, (self.panel.left + 42, self.panel.bottom - 132))
+
+        self.back_button.draw(surface)
+        self.refresh_button.draw(surface)
+
+    def _refresh_devices(self) -> None:
+        self.app.refresh_capture_options()
+        self.camera_values = self.app.available_cameras if self.app.available_cameras else [0]
+        self.video_values = self.app.available_videos
+        camera_labels = [f"Camera {idx}" for idx in self.camera_values]
+        self.camera_selector.set_items(camera_labels, 0)
+        video_labels = [self._trim_video_label(path) for path in self.video_values] if self.video_values else ["No videos found"]
+        self.video_selector.set_items(video_labels, 0)
+        self._sync_controls_from_settings()
+
+    def _go_back(self) -> None:
+        self.app.set_settings(self.local_settings, reconfigure_capture=True)
+        self.app.save_settings()
+        self.app.change_scene(self.return_scene)
+
+    def _sync_controls_from_settings(self) -> None:
+        self.volume_slider.value = self.local_settings.master_volume
+        self.mute_toggle.value = self.local_settings.muted
+        self.landmarks_toggle.value = self.local_settings.show_landmarks
+        self.capture_mode_selector.selected_index = 0 if self.local_settings.capture_mode == CAPTURE_CAMERA else 1
+
+        if self.local_settings.camera_index in self.camera_values:
+            self.camera_selector.selected_index = self.camera_values.index(self.local_settings.camera_index)
+        else:
+            self.local_settings.camera_index = self.camera_values[0]
+            self.camera_selector.selected_index = 0
+
+        if self.local_settings.video_path in self.video_values:
+            self.video_selector.selected_index = self.video_values.index(self.local_settings.video_path)
+        else:
+            self.local_settings.video_path = self.video_values[0] if self.video_values else ""
+            self.video_selector.selected_index = 0
+
+    def _on_volume_changed(self, value: float) -> None:
+        self.local_settings.master_volume = value
+        self.app.preview_audio(self.local_settings)
+
+    def _on_mute_changed(self, value: bool) -> None:
+        self.local_settings.muted = value
+        self.app.preview_audio(self.local_settings)
+
+    def _on_landmarks_changed(self, value: bool) -> None:
+        self.local_settings.show_landmarks = value
+
+    def _on_capture_mode_changed(self, index: int) -> None:
+        if index == 0:
+            self.local_settings.capture_mode = CAPTURE_CAMERA
+        else:
+            self.local_settings.capture_mode = CAPTURE_VIDEO
+            if not self.video_values:
+                self.local_settings.capture_mode = CAPTURE_CAMERA
+                self.capture_mode_selector.selected_index = 0
+
+    def _on_camera_changed(self, index: int) -> None:
+        self.local_settings.camera_index = self.camera_values[index]
+
+    def _on_video_changed(self, index: int) -> None:
+        if self.video_values:
+            self.local_settings.video_path = self.video_values[index]
+
+    @staticmethod
+    def _trim_video_label(path: str) -> str:
+        slash = path.replace("\\", "/")
+        return slash.split("/")[-1]
