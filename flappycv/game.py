@@ -19,6 +19,7 @@ from .config import (
 )
 from .scenes.game_over import GameOverScene
 from .scenes.gameplay import GameplayScene
+from .scenes.loading import LoadingScene
 from .scenes.main_menu import MainMenuScene
 from .scenes.options_menu import OptionsScene
 from .storage import HighScoreStore, SettingsStore
@@ -56,6 +57,7 @@ class FlappyCVApp:
         self._scene_instances = {
             "main_menu": MainMenuScene(self),
             "options": OptionsScene(self),
+            "loading": LoadingScene(self),
             "gameplay": GameplayScene(self),
             "game_over": GameOverScene(self),
         }
@@ -94,7 +96,13 @@ class FlappyCVApp:
         self.current_scene.on_enter(**kwargs)
 
     def start_game(self) -> None:
-        self.change_scene("gameplay")
+        self.change_scene(
+            "loading",
+            task=self.ensure_capture_ready,
+            target_scene="gameplay",
+            return_scene="main_menu",
+            message="Starting camera",
+        )
 
     def finish_game(self, score: int) -> None:
         score = max(0, int(score))
@@ -112,8 +120,8 @@ class FlappyCVApp:
         self.face_tracker.close()
         pygame.quit()
 
-    def ensure_capture_ready(self) -> None:
-        self.capture_source.configure(self.settings)
+    def ensure_capture_ready(self) -> bool:
+        return self.capture_source.configure(self.settings)
 
     def refresh_capture_options(self, scan_cameras: bool = False) -> None:
         discovered = discover_camera_indices() if scan_cameras else []
