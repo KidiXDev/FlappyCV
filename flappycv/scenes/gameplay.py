@@ -6,6 +6,7 @@ import random
 import cv2 as cv
 import pygame
 
+from ..bullethell import BulletHellSystem
 from ..config import (
     BASE_PIPE_SPAWN_SECONDS,
     BASE_PIPE_SPEED,
@@ -93,11 +94,21 @@ class GameplayScene(Scene):
         self.filtered_target_center_y: float | None = None
         self.marker_prediction_seconds = 0.035
         self.rng = random.Random()
+        self.bullet_hell = BulletHellSystem(
+            self.app.window_size,
+            self.play_area_bottom,
+            self.app.assets.sprites.character,
+            self.app.assets.sprites.bullet_frames,
+            rng=self.rng,
+            max_bullets=236,
+        )
+        self.boss_music_switched = False
+        self.boss_pipe_spawn_pause = 0.0
         self._reset_round()
 
     def on_enter(self, **kwargs) -> None:
         self._reset_round()
-        self.app.audio.play_bgm()
+        self.app.audio.play_bgm("default", fade_ms=260)
         self.app.ensure_capture_ready()
 
     def on_exit(self) -> None:
@@ -135,6 +146,8 @@ class GameplayScene(Scene):
 
         self.elapsed_seconds += dt
         old_center = self.bird_center_y
+        if self.boss_pipe_spawn_pause > 0.0:
+            self.boss_pipe_spawn_pause = max(0.0, self.boss_pipe_spawn_pause - dt)
 
         self._update_wind(dt)
         self._update_capture_and_bird(dt)
@@ -142,9 +155,13 @@ class GameplayScene(Scene):
 
         spawn_interval = self._current_spawn_interval()
         self.spawn_timer += dt
-        while self.spawn_timer >= spawn_interval:
-            self.spawn_timer -= spawn_interval
-            self._spawn_pipe_variant()
+        if self.boss_pipe_spawn_pause <= 0.0:
+            while self.spawn_timer >= spawn_interval:
+                self.spawn_timer -= spawn_interval
+                self._spawn_pipe_variant()
+        else:
+            # Prevent burst-spawn when pause ends.
+            self.spawn_timer = min(self.spawn_timer, spawn_interval * 0.5)
 
         speed = self._current_pipe_speed()
         self.pipe_field.update(speed, dt, self.elapsed_seconds)
@@ -162,8 +179,17 @@ class GameplayScene(Scene):
             self.app.audio.play_sfx("coin")
             self._emit_score_spark(gained)
 
-        if self._bird_outside_bounds() or self.pipe_field.collides(self.bird_rect):
-            self._start_death_sequence()
+        if self.score >= self.bullet_hell.trigger_score and not self.bullet_hell.is_active:
+            self._trigger_boss_battle()
+        self.bullet_hell.update(dt, self.bird_rect, self.score)
+
+        if not self.app.cheat_noclip:
+            if (
+                self._bird_outside_bounds()
+                or self.pipe_field.collides(self.bird_rect)
+                or self.bullet_hell.collides(self.bird_rect)
+            ):
+                self._start_death_sequence()
 
     def draw(self, surface: pygame.Surface) -> None:
         frame_surface = self.frame_buffer
@@ -181,6 +207,7 @@ class GameplayScene(Scene):
 
         self._draw_atmosphere(frame_surface)
         self._draw_pipe_layer(frame_surface)
+        self.bullet_hell.draw(frame_surface)
         self._draw_bird(frame_surface)
         self._draw_ground(frame_surface)
 
@@ -234,6 +261,19 @@ class GameplayScene(Scene):
             label = "WIND >>" if self.wind_direction > 0 else "<< WIND"
             gust = fonts.small.render(f"{label} {int(self.wind_intensity * 100)}%", True, (255, 200, 100))
             surface.blit(gust, gust.get_rect(center=indicator_rect.center))
+
+        if self.bullet_hell.is_active:
+            indicator_y = panel.bottom + (46 if self.wind_duration > 0.0 and self.wind_direction != 0.0 else 10)
+            indicator_rect = pygame.Rect(panel.left, indicator_y, panel_width, 30)
+            draw_panel(surface, indicator_rect, alpha=152)
+            if self.bullet_hell.is_firing:
+                label = f"SPELL: {self.bullet_hell.pattern_label}"
+                color = (255, 175, 220)
+            else:
+                label = "BOSS APPROACHING"
+                color = (255, 214, 164)
+            phase = fonts.small.render(label, True, color)
+            surface.blit(phase, phase.get_rect(center=indicator_rect.center))
 
     def _draw_paused_overlay(self, surface: pygame.Surface) -> None:
         surface.blit(self.pause_overlay, (0, 0))
@@ -336,7 +376,7 @@ class GameplayScene(Scene):
         self.manual_move_down = False
         self.bird_follow_velocity = 0.0
         self.bird_horizontal_velocity = 0.0
-        self.app.audio.stop_bgm()
+        self.app.audio.stop_bgm(fade_ms=180)
         self.death_sfx_channel = self.app.audio.play_sfx("death")
         self.game_particles.emit(
             self.bird_rect.centerx,
@@ -388,6 +428,17 @@ class GameplayScene(Scene):
         return self.rng.randint(-amplitude, amplitude), self.rng.randint(-amplitude, amplitude)
 
     def _update_wind(self, dt: float) -> None:
+        if self.bullet_hell.is_active:
+            self.wind_duration = 0.0
+            self.wind_total_duration = 0.0
+            self.wind_elapsed = 0.0
+            self.wind_direction = 0.0
+            self.wind_strength = 0.0
+            self.wind_force = 0.0
+            self.wind_intensity = 0.0
+            self.wind_timer = 0.0
+            return
+
         if self.wind_duration > 0.0:
             self.wind_duration = max(0.0, self.wind_duration - dt)
             self.wind_elapsed += dt
@@ -464,22 +515,33 @@ class GameplayScene(Scene):
 
     def _current_spawn_interval(self) -> float:
         difficulty = self._current_difficulty()
-        return max(MIN_PIPE_SPAWN_SECONDS, BASE_PIPE_SPAWN_SECONDS - difficulty * 0.78)
+        interval = max(MIN_PIPE_SPAWN_SECONDS, BASE_PIPE_SPAWN_SECONDS - difficulty * 0.78)
+        if self.bullet_hell.is_active:
+            interval += 0.56
+        return interval
 
     def _current_pipe_speed(self) -> float:
         difficulty = self._current_difficulty()
-        return BASE_PIPE_SPEED + difficulty * 185.0
+        speed = BASE_PIPE_SPEED + difficulty * 185.0
+        if self.bullet_hell.is_active:
+            speed *= 0.68
+        return speed
 
     def _current_pipe_gap(self) -> int:
         difficulty = self._current_difficulty()
         dynamic_gap = int(round(PIPE_GAP - difficulty * 54.0))
+        if self.bullet_hell.is_active:
+            dynamic_gap += 120
+            return max(256, dynamic_gap)
         return max(178, dynamic_gap)
 
     def _spawn_pipe_variant(self) -> None:
         gap = self._current_pipe_gap()
         difficulty = self._current_difficulty()
         wave_chance = 0.15 + difficulty * 0.30
-        if self.score >= 6 and self.rng.random() < wave_chance:
+        if self.bullet_hell.is_active:
+            self.pipe_field.spawn(gap=gap)
+        elif self.score >= 6 and self.rng.random() < wave_chance:
             wave_amp = self.rng.uniform(12.0, 34.0 + difficulty * 26.0)
             wave_speed = self.rng.uniform(1.4, 2.6)
             self.pipe_field.spawn(gap=gap, wave_amp=wave_amp, wave_speed=wave_speed)
@@ -577,6 +639,9 @@ class GameplayScene(Scene):
         self.game_particles.clear()
         self.ambient_particles.clear()
         self.pipe_field.reset()
+        self.bullet_hell.reset()
+        self.boss_music_switched = False
+        self.boss_pipe_spawn_pause = 0.0
         self.bird_rect = self.bird_base_image.get_rect()
         self.bird_base_center_x = float(self.window_width // 6)
         self.bird_center_x = self.bird_base_center_x
@@ -584,6 +649,17 @@ class GameplayScene(Scene):
         self.bird_center_y = float(self.bird_rect.centery)
         self.bird_image = self.bird_base_image
         self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
+
+    def _trigger_boss_battle(self) -> None:
+        self.bullet_hell.trigger()
+        # Keep currently visible pipes for smooth transition; trim only far-right queued pipes.
+        visible_limit = int(self.window_width * 0.90)
+        self.pipe_field.pipes = [pair for pair in self.pipe_field.pipes if pair.top.left <= visible_limit]
+        self.boss_pipe_spawn_pause = 1.6
+        self.spawn_timer = 0.0
+        if not self.boss_music_switched:
+            self.app.audio.play_bgm("boss", fade_ms=900)
+            self.boss_music_switched = True
 
     def _update_bird_visuals(self, dt: float) -> None:
         self.bird_wobble_phase += dt * 5.4

@@ -53,6 +53,7 @@ class FlappyCVApp:
         self.clock = pygame.time.Clock()
         self.running = True
         self.current_fps = float(FPS)
+        self.cheat_noclip = False
 
         self.assets = AssetBank(self.window_size)
         self.audio = AudioManager()
@@ -85,6 +86,7 @@ class FlappyCVApp:
 
             if not self.running:
                 break
+            self.audio.update()
             if self.current_scene is not None:
                 self.current_scene.update(dt)
                 self.current_scene.draw(self.frame_surface)

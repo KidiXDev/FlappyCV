@@ -17,10 +17,17 @@ class MainMenuScene(Scene):
         self.subtitle_y = 0
         self.highscore_y = 0
         self.buttons: list[Button] = []
+        self.title_click_rect = pygame.Rect(0, 0, 0, 0)
+        self.subtitle_click_rect = pygame.Rect(0, 0, 0, 0)
+        self._cheat_stage = 0
+        self._title_click_count = 0
+        self._subtitle_click_count = 0
         self._build_layout()
         self.tick_seconds = 0.0
 
     def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            self._handle_secret_click(event.pos)
         for button in self.buttons:
             button.handle_event(event)
 
@@ -45,13 +52,17 @@ class MainMenuScene(Scene):
         # Animated Title
         title_y_offset = math.sin(self.tick_seconds * 2.5) * 8
         title_text = "Flappy Bird CV"
-        title = title_font.render(title_text, True, (255, 255, 255))
+        title_color = (255, 68, 68) if self.app.cheat_noclip else (255, 255, 255)
+        title = title_font.render(title_text, True, title_color)
         
         title_rect = title.get_rect(center=(self.panel_rect.centerx, self.title_y + title_y_offset))
+        self.title_click_rect = title_rect
         surface.blit(title, title_rect)
         
         subtitle = body_font.render("Face Controlled Edition", True, (160, 220, 255))
-        surface.blit(subtitle, subtitle.get_rect(center=(self.panel_rect.centerx, self.subtitle_y + title_y_offset * 0.5)))
+        subtitle_rect = subtitle.get_rect(center=(self.panel_rect.centerx, self.subtitle_y + title_y_offset * 0.5))
+        self.subtitle_click_rect = subtitle_rect
+        surface.blit(subtitle, subtitle_rect)
 
         highscore = heading_font.render(f"High Score: {self.app.high_score}", True, (255, 220, 80))
         surface.blit(highscore, highscore.get_rect(center=(self.panel_rect.centerx, self.highscore_y)))
@@ -61,6 +72,42 @@ class MainMenuScene(Scene):
 
         footer = small_font.render("Move your head to control the bird", True, (180, 210, 240))
         surface.blit(footer, footer.get_rect(center=(self.panel_rect.centerx, self.footer_y)))
+
+    def _handle_secret_click(self, pos: tuple[int, int]) -> None:
+        if self.title_click_rect.collidepoint(pos):
+            if self.app.cheat_noclip:
+                self.app.cheat_noclip = False
+                self._reset_cheat_sequence()
+                return
+            self._register_title_click()
+            return
+        if self.subtitle_click_rect.collidepoint(pos):
+            self._register_subtitle_click()
+
+    def _register_title_click(self) -> None:
+        if self._cheat_stage == 0:
+            self._title_click_count += 1
+            if self._title_click_count >= 5:
+                self._cheat_stage = 1
+                self._subtitle_click_count = 0
+            return
+        # Restart sequence when title is clicked during subtitle stage.
+        self._cheat_stage = 0
+        self._title_click_count = 1
+        self._subtitle_click_count = 0
+
+    def _register_subtitle_click(self) -> None:
+        if self._cheat_stage != 1:
+            return
+        self._subtitle_click_count += 1
+        if self._subtitle_click_count >= 5:
+            self.app.cheat_noclip = True
+            self._reset_cheat_sequence()
+
+    def _reset_cheat_sequence(self) -> None:
+        self._cheat_stage = 0
+        self._title_click_count = 0
+        self._subtitle_click_count = 0
 
     def _build_layout(self) -> None:
         width, height = self.app.window_size
