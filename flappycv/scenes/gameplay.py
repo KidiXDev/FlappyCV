@@ -36,9 +36,8 @@ class GameplayScene(Scene):
         self.smoothed_marker_y: float | None = None
 
         self.last_frame_surface: pygame.Surface | None = None
+        self.last_frame_seq = -1
         self.last_landmarks = None
-        self.tracking_interval = 1.0 / 30.0
-        self.tracking_cooldown = 0.0
 
         self.frame_buffer = pygame.Surface(self.app.window_size).convert()
         self.camera_overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
@@ -195,14 +194,15 @@ class GameplayScene(Scene):
         surface.blit(desc, desc.get_rect(center=(panel.centerx, panel.centery + 24)))
 
     def _update_capture_and_bird(self, dt: float) -> None:
-        ok, frame = self.app.capture_source.read()
+        ok, frame, frame_seq = self.app.capture_source.read()
         if not ok or frame is None:
             self.no_face_seconds += dt
             return
 
-        self.tracking_cooldown -= dt
-        if self.tracking_cooldown <= 0.0:
-            self.tracking_cooldown += self.tracking_interval
+        is_new_frame = frame_seq != self.last_frame_seq
+        if is_new_frame:
+            self.last_frame_seq = frame_seq
+
             marker, landmarks = self.app.face_tracker.nose_y(frame)
             if marker is not None:
                 if self.smoothed_marker_y is None:
@@ -212,11 +212,12 @@ class GameplayScene(Scene):
                     self.smoothed_marker_y += (marker - self.smoothed_marker_y) * marker_blend
             self.last_landmarks = landmarks
 
-        if self.app.settings.show_landmarks and self.last_landmarks is not None:
-            self.app.face_tracker.draw_landmarks(frame, self.last_landmarks)
+            display_frame = frame.copy() if self.app.settings.show_landmarks and self.last_landmarks is not None else frame
+            if self.app.settings.show_landmarks and self.last_landmarks is not None:
+                self.app.face_tracker.draw_landmarks(display_frame, self.last_landmarks)
 
-        frame = cv.flip(frame, 1)
-        self.last_frame_surface = bgr_to_pygame_surface(frame)
+            display_frame = cv.flip(display_frame, 1)
+            self.last_frame_surface = bgr_to_pygame_surface(display_frame)
 
         if self.smoothed_marker_y is None:
             self.no_face_seconds += dt
@@ -333,8 +334,8 @@ class GameplayScene(Scene):
         self.death_sfx_channel = None
         self.ground_scroll_x = 0.0
         self.smoothed_marker_y = None
+        self.last_frame_seq = -1
         self.last_landmarks = None
-        self.tracking_cooldown = 0.0
         self.last_frame_surface = None
         self.pipe_field.reset()
         self.bird_rect = self.bird_image.get_rect()

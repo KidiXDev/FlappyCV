@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,6 +63,11 @@ def probe_video_size(video_path: str) -> tuple[int, int] | None:
 class CaptureSource:
     def __init__(self) -> None:
         self._capture: cv.VideoCapture | None = None
+        self._reader_thread: threading.Thread | None = None
+        self._reader_stop = threading.Event()
+        self._frame_lock = threading.Lock()
+        self._latest_frame: cv.typing.MatLike | None = None
+        self._latest_seq = 0
         self.state = CaptureState(
             mode=CAPTURE_CAMERA,
             camera_index=0,
@@ -82,33 +89,51 @@ class CaptureSource:
         if self.state.mode == CAPTURE_VIDEO and self.state.video_path:
             self._capture = cv.VideoCapture(self.state.video_path)
             if self._capture.isOpened():
+                self._start_reader()
                 return True
 
         self.state.mode = CAPTURE_CAMERA
         self._capture = cv.VideoCapture(self.state.camera_index)
+        self._tune_camera_capture()
         if self._capture.isOpened():
+            self._start_reader()
             return True
 
         # Last fallback to index 0.
         self.state.camera_index = 0
         self._capture = cv.VideoCapture(0)
-        return self._capture.isOpened()
+        self._tune_camera_capture()
+        if self._capture.isOpened():
+            self._start_reader()
+            return True
+        return False
 
-    def read(self) -> tuple[bool, cv.typing.MatLike | None]:
-        if self._capture is None or not self._capture.isOpened():
-            return False, None
+    def read(self) -> tuple[bool, cv.typing.MatLike | None, int]:
+        with self._frame_lock:
+            frame = self._latest_frame
+            seq = self._latest_seq
+        if frame is None:
+            return False, None, seq
+        return True, frame, seq
 
-        ok, frame = self._capture.read()
-        if ok and frame is not None:
-            return True, frame
+    def _reader_loop(self) -> None:
+        while not self._reader_stop.is_set():
+            cap = self._capture
+            if cap is None or not cap.isOpened():
+                break
 
-        if self.state.mode == CAPTURE_VIDEO:
-            self._capture.set(cv.CAP_PROP_POS_FRAMES, 0)
-            ok, frame = self._capture.read()
+            ok, frame = cap.read()
             if ok and frame is not None:
-                return True, frame
+                with self._frame_lock:
+                    self._latest_frame = frame
+                    self._latest_seq += 1
+                continue
 
-        return False, None
+            if self.state.mode == CAPTURE_VIDEO:
+                cap.set(cv.CAP_PROP_POS_FRAMES, 0)
+                continue
+
+            time.sleep(0.004)
 
     def frame_size(self) -> tuple[int, int]:
         if self._capture is None or not self._capture.isOpened():
@@ -120,6 +145,31 @@ class CaptureSource:
         return width, height
 
     def close(self) -> None:
+        self._reader_stop.set()
+        if self._reader_thread is not None and self._reader_thread.is_alive():
+            self._reader_thread.join(timeout=1.0)
+        self._reader_thread = None
+
         if self._capture is not None:
             self._capture.release()
             self._capture = None
+
+        with self._frame_lock:
+            self._latest_frame = None
+            self._latest_seq = 0
+        self._reader_stop.clear()
+
+    def _start_reader(self) -> None:
+        with self._frame_lock:
+            self._latest_frame = None
+            self._latest_seq = 0
+        self._reader_stop.clear()
+        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._reader_thread.start()
+
+    def _tune_camera_capture(self) -> None:
+        if self._capture is None:
+            return
+        # Best-effort tuning. Backends may ignore some properties.
+        self._capture.set(cv.CAP_PROP_BUFFERSIZE, 1)
+        self._capture.set(cv.CAP_PROP_FPS, 60)

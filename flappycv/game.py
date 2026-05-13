@@ -65,6 +65,7 @@ class FlappyCVApp:
     def run(self) -> None:
         while self.running:
             dt = self.clock.tick(FPS) / 1000.0
+            dt = min(dt, 1.0 / 30.0)
             measured_fps = self.clock.get_fps()
             if measured_fps > 0.0:
                 self.current_fps = self.current_fps * 0.9 + measured_fps * 0.1
