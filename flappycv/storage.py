@@ -6,19 +6,37 @@ from pathlib import Path
 from .config import (
     CAPTURE_CAMERA,
     CAPTURE_VIDEO,
+    DIFFICULTY_EASY,
+    DIFFICULTY_HARD,
+    DIFFICULTY_LUNATIC,
+    DIFFICULTY_NORMAL,
     GameSettings,
     HIGH_SCORE_FILE,
     SETTINGS_FILE,
 )
 
 SETTINGS_MAGIC = b"FBST"
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 3
 SETTINGS_FORMAT_V1 = "<4sBfBBBhH"
 SETTINGS_FORMAT_V2 = "<4sBfBBBBhH"
+SETTINGS_FORMAT_V3 = "<4sBfBBBBBhH"
 
 HIGH_SCORE_MAGIC = b"FBHS"
 HIGH_SCORE_VERSION = 1
 HIGH_SCORE_FORMAT = "<4sBI"
+
+DIFFICULTY_TO_CODE = {
+    DIFFICULTY_EASY: 0,
+    DIFFICULTY_NORMAL: 1,
+    DIFFICULTY_HARD: 2,
+    DIFFICULTY_LUNATIC: 3,
+}
+CODE_TO_DIFFICULTY = {
+    0: DIFFICULTY_EASY,
+    1: DIFFICULTY_NORMAL,
+    2: DIFFICULTY_HARD,
+    3: DIFFICULTY_LUNATIC,
+}
 
 
 class SettingsStore:
@@ -45,12 +63,32 @@ class SettingsStore:
                 unpacked = struct.unpack(SETTINGS_FORMAT_V1, raw[:header_size])
                 _, _, volume, muted, mode, show_landmarks, camera_index, path_len = unpacked
                 show_fps_counter = False
+                difficulty = DIFFICULTY_NORMAL
             elif version == SETTINGS_VERSION:
+                header_size = struct.calcsize(SETTINGS_FORMAT_V3)
+                if len(raw) < header_size:
+                    return GameSettings()
+                unpacked = struct.unpack(SETTINGS_FORMAT_V3, raw[:header_size])
+                (
+                    _,
+                    _,
+                    volume,
+                    muted,
+                    mode,
+                    show_landmarks,
+                    show_fps_counter,
+                    difficulty_code,
+                    camera_index,
+                    path_len,
+                ) = unpacked
+                difficulty = CODE_TO_DIFFICULTY.get(int(difficulty_code), DIFFICULTY_NORMAL)
+            elif version == 2:
                 header_size = struct.calcsize(SETTINGS_FORMAT_V2)
                 if len(raw) < header_size:
                     return GameSettings()
                 unpacked = struct.unpack(SETTINGS_FORMAT_V2, raw[:header_size])
                 _, _, volume, muted, mode, show_landmarks, show_fps_counter, camera_index, path_len = unpacked
+                difficulty = DIFFICULTY_NORMAL
             else:
                 return GameSettings()
 
@@ -69,6 +107,7 @@ class SettingsStore:
                 video_path=video_path,
                 show_landmarks=bool(show_landmarks),
                 show_fps_counter=bool(show_fps_counter),
+                difficulty=difficulty,
             )
         except Exception:
             return GameSettings()
@@ -77,8 +116,9 @@ class SettingsStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         mode = 0 if settings.capture_mode == CAPTURE_CAMERA else 1
         video_path_bytes = settings.video_path.encode("utf-8", errors="ignore")
+        difficulty_code = DIFFICULTY_TO_CODE.get(settings.difficulty, DIFFICULTY_TO_CODE[DIFFICULTY_NORMAL])
         payload = struct.pack(
-            SETTINGS_FORMAT_V2,
+            SETTINGS_FORMAT_V3,
             SETTINGS_MAGIC,
             SETTINGS_VERSION,
             max(0.0, min(1.0, settings.master_volume)),
@@ -86,6 +126,7 @@ class SettingsStore:
             mode,
             int(bool(settings.show_landmarks)),
             int(bool(settings.show_fps_counter)),
+            int(difficulty_code),
             int(settings.camera_index),
             len(video_path_bytes),
         )

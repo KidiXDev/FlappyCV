@@ -10,6 +10,7 @@ from .capture import CaptureSource, discover_camera_indices, discover_video_file
 from .config import (
     CAPTURE_CAMERA,
     CAPTURE_VIDEO,
+    DIFFICULTY_LEVELS,
     FPS,
     VIDEOS_DIR,
     DEFAULT_WINDOW_SIZE,
@@ -162,6 +163,8 @@ class FlappyCVApp:
         self.settings.master_volume = max(0.0, min(1.0, self.settings.master_volume))
         self.settings.camera_index = max(0, int(self.settings.camera_index))
         self.settings.show_fps_counter = bool(self.settings.show_fps_counter)
+        if self.settings.difficulty not in DIFFICULTY_LEVELS:
+            self.settings.difficulty = DIFFICULTY_LEVELS[1]
 
         if self.settings.camera_index not in self.available_cameras:
             self.settings.camera_index = self.available_cameras[0]

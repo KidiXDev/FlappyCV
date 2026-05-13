@@ -6,6 +6,14 @@ from dataclasses import dataclass
 
 import pygame
 
+from .config import (
+    DIFFICULTY_EASY,
+    DIFFICULTY_HARD,
+    DIFFICULTY_LEVELS,
+    DIFFICULTY_LUNATIC,
+    DIFFICULTY_NORMAL,
+)
+
 
 @dataclass(slots=True)
 class HellBullet:
@@ -19,7 +27,7 @@ class HellBullet:
 
 
 class BulletHellSystem:
-    """Touhou-inspired bullet phase with movement phases, pattern cycling, and cached bullets."""
+    """Boss battle danmaku with fixed long pattern cycles, 3 phases, and health."""
 
     STATE_INACTIVE = "inactive"
     STATE_ENTERING = "entering"
@@ -72,24 +80,41 @@ class BulletHellSystem:
         self.hover_seconds = 1.0
         self.hover_timer = 0.0
 
-        self.pattern_order = (
-            "spiral_weave",
-            "petal_fan",
-            "curtain_wave",
-            "needle_chase",
-        )
-        self.pattern_durations = {
-            "spiral_weave": 3.4,
-            "petal_fan": 3.0,
-            "curtain_wave": 3.6,
-            "needle_chase": 2.8,
+        self.pattern_base_duration = {
+            "spiral_weave": 5.8,
+            "petal_fan": 5.4,
+            "curtain_wave": 6.2,
+            "cross_burst": 5.0,
+            "ring_ripple": 5.8,
+            "sweep_stream": 4.8,
+            "lance_volley": 4.6,
         }
-        self.current_pattern = self.pattern_order[0]
+        self.pattern_base_interval = {
+            "spiral_weave": 0.19,
+            "petal_fan": 0.58,
+            "curtain_wave": 0.36,
+            "cross_burst": 0.60,
+            "ring_ripple": 0.66,
+            "sweep_stream": 0.18,
+            "lance_volley": 0.33,
+        }
+        self.phase_pattern_cycle = {
+            1: ["spiral_weave", "petal_fan", "curtain_wave", "ring_ripple"],
+            2: ["petal_fan", "cross_burst", "curtain_wave", "sweep_stream", "ring_ripple"],
+            3: ["cross_burst", "lance_volley", "sweep_stream", "ring_ripple", "spiral_weave", "curtain_wave"],
+        }
+        self.current_pattern = "spiral_weave"
         self.pattern_index = -1
         self.pattern_timer = 0.0
         self.pattern_shot_timer = 0.0
+        self.pattern_duration = 5.8
+        self.pattern_interval = 0.2
+
         self.spiral_angle = 0.0
+        self.ring_angle = 0.0
+        self.cross_angle = 0.0
         self.curtain_phase = 0.0
+        self.sweep_phase = 0.0
         self.fan_flip = 1.0
 
         self.repositioning = False
@@ -99,8 +124,53 @@ class BulletHellSystem:
         self.move_from_y = self.boss_y
         self.move_to_x = self.boss_target_x
         self.move_to_y = self.boss_target_y
-        self.waypoints = self._build_waypoints()
-        self._last_waypoint_index = -1
+        self.phase_waypoints = self._build_waypoints_map()
+        self.waypoint_index = -1
+
+        self.difficulty = DIFFICULTY_NORMAL
+        self._profile = self._difficulty_profile(self.difficulty)
+        self.phase_health = tuple(self._profile["phase_health"])
+        self.phase = 1
+        self.max_health = self._phase_max_health(self.phase)
+        self.health = self.max_health
+        self.damage_per_pipe = float(self._profile["damage_per_pipe"])
+        self.defeated = False
+        self.phase_elapsed_seconds = 0.0
+        self.phase_patterns_seen: set[str] = set()
+        self.phase_pending_break = False
+        self.phase_pending_break_source: tuple[int, int] | None = None
+
+        self.phase_transition_active = False
+        self.phase_transition_stage = "none"
+        self.phase_transition_timer = 0.0
+        self.phase_transition_from_x = self.boss_target_x
+        self.phase_transition_from_y = self.boss_target_y
+        self.phase_break_pulse_active = False
+        self.phase_break_pulse_radius = 0.0
+        self.phase_break_pulse_prev_radius = 0.0
+        self.phase_transition_shake_seconds = 0.40
+        self.phase_transition_return_seconds = 0.82
+        self.phase_transition_wait_seconds = 0.95
+
+        self.phase_break_pulse_active = False
+        self.phase_break_pulse_x = 0.0
+        self.phase_break_pulse_y = 0.0
+        self.phase_break_pulse_radius = 0.0
+        self.phase_break_pulse_prev_radius = 0.0
+        self.phase_break_pulse_width = 18.0
+        self.phase_break_pulse_speed = 660.0
+        self.phase_break_pulse_max_radius = math.hypot(self.window_width, self.play_area_bottom) + 56.0
+        self.phase_break_pulse_base_alpha = 182
+
+        self.final_defeat_active = False
+        self.final_defeat_stage = "none"
+        self.final_defeat_timer = 0.0
+        self.final_defeat_shake_seconds = 0.48
+        self.final_defeat_exit_seconds = 1.05
+        self.final_defeat_from_x = self.boss_target_x
+        self.final_defeat_from_y = self.boss_target_y
+        self.final_defeat_to_x = float(self.window_width + self.boss_rect.width * 1.24)
+        self.final_defeat_to_y = float(max(self.boss_rect.height * 0.45, self.play_area_bottom * 0.16))
 
     @property
     def is_active(self) -> bool:
@@ -111,12 +181,39 @@ class BulletHellSystem:
         return self.state == self.STATE_FIRING
 
     @property
+    def is_defeated(self) -> bool:
+        return self.defeated
+
+    @property
+    def health_ratio(self) -> float:
+        if self.max_health <= 1e-5:
+            return 0.0
+        return max(0.0, min(1.0, self.health / self.max_health))
+
+    @property
     def pattern_label(self) -> str:
+        if self.final_defeat_active:
+            if self.final_defeat_stage == "pulse":
+                return "FINAL BREAK"
+            if self.final_defeat_stage == "shake":
+                return "BOSS COLLAPSING"
+            if self.final_defeat_stage == "exit":
+                return "BOSS RETREATING"
+        if self.phase_transition_active:
+            if self.phase_transition_stage == "shake":
+                return "PHASE BREAK"
+            if self.phase_transition_stage == "return":
+                return "PHASE SHIFT"
+            if self.phase_transition_stage == "wait":
+                return "CHARGING"
         labels = {
             "spiral_weave": "SPIRAL WEAVE",
             "petal_fan": "PETAL FAN",
             "curtain_wave": "CURTAIN WAVE",
-            "needle_chase": "NEEDLE CHASE",
+            "cross_burst": "CROSS BURST",
+            "ring_ripple": "RING RIPPLE",
+            "sweep_stream": "SWEEP STREAM",
+            "lance_volley": "LANCE VOLLEY",
         }
         return labels.get(self.current_pattern, "DANMAKU")
 
@@ -128,12 +225,17 @@ class BulletHellSystem:
         self.boss_y = float(max(self.boss_rect.height, self.play_area_bottom * 0.26))
         self.idle_anchor_x = self.boss_target_x
         self.idle_anchor_y = self.boss_target_y
-        self.current_pattern = self.pattern_order[0]
+        self.current_pattern = "spiral_weave"
         self.pattern_index = -1
         self.pattern_timer = 0.0
         self.pattern_shot_timer = 0.0
+        self.pattern_duration = self.pattern_base_duration["spiral_weave"]
+        self.pattern_interval = self.pattern_base_interval["spiral_weave"]
         self.spiral_angle = 0.0
+        self.ring_angle = 0.0
+        self.cross_angle = 0.0
         self.curtain_phase = 0.0
+        self.sweep_phase = 0.0
         self.fan_flip = 1.0
         self.repositioning = False
         self.reposition_elapsed = 0.0
@@ -142,14 +244,38 @@ class BulletHellSystem:
         self.move_from_y = self.boss_y
         self.move_to_x = self.boss_target_x
         self.move_to_y = self.boss_target_y
-        self._last_waypoint_index = -1
+        self.waypoint_index = -1
         self._active_indices.clear()
         self._free_indices = list(range(self.max_bullets - 1, -1, -1))
         self._rotation_cache.clear()
+        self.defeated = False
+        self.phase = 1
+        self.phase_health = tuple(self._profile["phase_health"])
+        self.max_health = self._phase_max_health(self.phase)
+        self.health = self.max_health
+        self.damage_per_pipe = float(self._profile["damage_per_pipe"])
+        self.phase_elapsed_seconds = 0.0
+        self.phase_patterns_seen.clear()
+        self.phase_pending_break = False
+        self.phase_pending_break_source = None
+        self.phase_transition_active = False
+        self.phase_transition_stage = "none"
+        self.phase_transition_timer = 0.0
+        self.phase_transition_from_x = self.boss_target_x
+        self.phase_transition_from_y = self.boss_target_y
+        self.phase_break_pulse_active = False
+        self.phase_break_pulse_radius = 0.0
+        self.phase_break_pulse_prev_radius = 0.0
+        self.final_defeat_active = False
+        self.final_defeat_stage = "none"
+        self.final_defeat_timer = 0.0
+        self.final_defeat_from_x = self.boss_target_x
+        self.final_defeat_from_y = self.boss_target_y
 
-    def trigger(self) -> None:
+    def trigger(self, difficulty: str = DIFFICULTY_NORMAL) -> None:
         if self.state != self.STATE_INACTIVE:
             return
+        self._apply_difficulty(difficulty)
         self.state = self.STATE_ENTERING
         self.hover_timer = 0.0
         self.boss_float_phase = 0.0
@@ -158,12 +284,70 @@ class BulletHellSystem:
         self.idle_anchor_x = self.boss_target_x
         self.idle_anchor_y = self.boss_target_y
         self.pattern_index = -1
-        self.current_pattern = self.pattern_order[0]
+        self.current_pattern = "spiral_weave"
         self.pattern_timer = 0.0
         self.pattern_shot_timer = 0.0
+        self.pattern_duration = self.pattern_base_duration["spiral_weave"]
+        self.pattern_interval = self.pattern_base_interval["spiral_weave"]
         self.repositioning = False
+        self.waypoint_index = -1
+        self.phase = 1
+        self.phase_health = tuple(self._profile["phase_health"])
+        self.max_health = self._phase_max_health(self.phase)
+        self.health = self.max_health
+        self.damage_per_pipe = float(self._profile["damage_per_pipe"])
+        self.defeated = False
+        self.phase_elapsed_seconds = 0.0
+        self.phase_patterns_seen.clear()
+        self.phase_pending_break = False
+        self.phase_pending_break_source = None
+        self.phase_transition_active = False
+        self.phase_transition_stage = "none"
+        self.phase_transition_timer = 0.0
+        self.phase_transition_from_x = self.boss_target_x
+        self.phase_transition_from_y = self.boss_target_y
+        self.phase_break_pulse_active = False
+        self.phase_break_pulse_radius = 0.0
+        self.phase_break_pulse_prev_radius = 0.0
+        self.final_defeat_active = False
+        self.final_defeat_stage = "none"
+        self.final_defeat_timer = 0.0
+        self.final_defeat_from_x = self.boss_target_x
+        self.final_defeat_from_y = self.boss_target_y
 
-    def update(self, dt: float, bird_rect: pygame.Rect, score: int) -> None:
+    def apply_pipe_damage(self, pipes_cleared: int, source_center: tuple[int, int] | None = None) -> None:
+        if pipes_cleared <= 0 or not self.is_active:
+            return
+        self.apply_damage(float(pipes_cleared) * self.damage_per_pipe, source_center=source_center)
+
+    def apply_damage(self, amount: float, source_center: tuple[int, int] | None = None) -> None:
+        if (
+            amount <= 0.0
+            or not self.is_active
+            or self.phase_transition_active
+            or self.final_defeat_active
+        ):
+            return
+        self.health = max(0.0, self.health - float(amount))
+        if self.health <= 0.0:
+            if self.phase >= 3:
+                self._start_final_defeat(source_center=source_center)
+            else:
+                if self._phase_break_ready():
+                    self._start_phase_transition(source_center=source_center)
+                else:
+                    self.health = 1.0
+                    self.phase_pending_break = True
+                    self.phase_pending_break_source = source_center
+            return
+
+    def trigger_player_shockwave(self, source_center: tuple[int, int] | None) -> None:
+        if not self.is_active:
+            return
+        self._start_phase_break_pulse(source_center)
+
+    def update(self, dt: float, bird_rect: pygame.Rect, score: int, difficulty: str = DIFFICULTY_NORMAL) -> None:
+        self._apply_difficulty(difficulty)
         if self.state == self.STATE_INACTIVE:
             return
 
@@ -176,20 +360,34 @@ class BulletHellSystem:
                 self.state = self.STATE_FIRING
                 self._start_next_pattern()
         elif self.state == self.STATE_FIRING:
-            self._update_firing_phase(dt, bird_rect, score)
-            if not self.repositioning:
-                self._update_idle_motion(dt)
+            if self.final_defeat_active:
+                self._update_final_defeat(dt)
+            elif self.phase_transition_active:
+                self._update_phase_transition(dt)
+            else:
+                self.phase_elapsed_seconds += dt
+                if self.phase_pending_break and self._phase_break_ready():
+                    self._start_phase_transition(source_center=self.phase_pending_break_source)
+                    self.phase_pending_break = False
+                    self.phase_pending_break_source = None
+                else:
+                    self._update_firing_phase(dt, bird_rect, score)
+                    if not self.repositioning:
+                        self._update_idle_motion(dt)
 
         self._update_bullets(dt)
+        self._update_phase_break_pulse(dt)
 
     def draw(self, surface: pygame.Surface) -> None:
         if self.state == self.STATE_INACTIVE:
             return
-
         self._draw_bullets(surface)
+        self._draw_phase_break_pulse(surface)
         self._draw_boss(surface)
 
     def collides(self, rect: pygame.Rect) -> bool:
+        if self.phase_transition_active or self.final_defeat_active:
+            return False
         if self.state == self.STATE_INACTIVE or not self._active_indices:
             return False
         left = float(rect.left)
@@ -232,7 +430,7 @@ class BulletHellSystem:
         self.boss_y += dy * scale
 
     def _update_idle_motion(self, dt: float) -> None:
-        self.boss_float_phase += dt * 2.2
+        self.boss_float_phase += dt * 2.1
         self.boss_x = self.idle_anchor_x + math.sin(self.boss_float_phase * 0.58) * 12.0
         self.boss_y = self.idle_anchor_y + math.sin(self.boss_float_phase) * 8.0
 
@@ -241,53 +439,49 @@ class BulletHellSystem:
             self._update_reposition(dt)
             return
 
-        intensity = max(0.0, min(1.0, (score - self.trigger_score) / 45.0))
-        duration = self.pattern_durations.get(self.current_pattern, 3.2)
+        intensity = self._current_intensity(score)
         self.pattern_timer += dt
-        if self.pattern_timer >= duration:
+        if self.pattern_timer >= self.pattern_duration:
             self._start_next_pattern()
             return
 
         self.pattern_shot_timer += dt
-
-        if self.current_pattern == "spiral_weave":
-            interval = max(0.13, 0.18 - intensity * 0.03)
-            while self.pattern_shot_timer >= interval:
-                self.pattern_shot_timer -= interval
-                self._emit_spiral_step(intensity)
-            return
-
-        if self.current_pattern == "petal_fan":
-            interval = max(0.48, 0.62 - intensity * 0.11)
-            while self.pattern_shot_timer >= interval:
-                self.pattern_shot_timer -= interval
+        while self.pattern_shot_timer >= self.pattern_interval:
+            self.pattern_shot_timer -= self.pattern_interval
+            if self.current_pattern == "spiral_weave":
+                self._emit_spiral_weave(intensity)
+            elif self.current_pattern == "petal_fan":
                 self._emit_petal_fan(bird_rect, intensity)
-            return
-
-        if self.current_pattern == "curtain_wave":
-            interval = max(0.15, 0.20 - intensity * 0.03)
-            while self.pattern_shot_timer >= interval:
-                self.pattern_shot_timer -= interval
+            elif self.current_pattern == "curtain_wave":
                 self._emit_curtain_wave(intensity)
-            return
+            elif self.current_pattern == "cross_burst":
+                self._emit_cross_burst(intensity)
+            elif self.current_pattern == "ring_ripple":
+                self._emit_ring_ripple(intensity)
+            elif self.current_pattern == "sweep_stream":
+                self._emit_sweep_stream(bird_rect, intensity)
+            elif self.current_pattern == "lance_volley":
+                self._emit_lance_volley(bird_rect, intensity)
+            else:
+                self._emit_spiral_weave(intensity)
 
-        # needle_chase
-        interval = max(0.17, 0.24 - intensity * 0.04)
-        while self.pattern_shot_timer >= interval:
-            self.pattern_shot_timer -= interval
-            self._emit_needle_chase(bird_rect, intensity)
-
-    def _start_next_pattern(self) -> None:
-        self.pattern_index = (self.pattern_index + 1) % len(self.pattern_order)
-        self.current_pattern = self.pattern_order[self.pattern_index]
+    def _start_next_pattern(self, *, reposition: bool = True) -> None:
+        sequence = self.phase_pattern_cycle.get(self.phase, self.phase_pattern_cycle[1])
+        self.pattern_index = (self.pattern_index + 1) % len(sequence)
+        self.current_pattern = sequence[self.pattern_index]
+        self.phase_patterns_seen.add(self.current_pattern)
         self.pattern_timer = 0.0
         self.pattern_shot_timer = 0.0
-        self._begin_reposition()
+        self.pattern_duration = self._pattern_duration(self.current_pattern)
+        self.pattern_interval = self._pattern_interval(self.current_pattern)
+        if reposition:
+            self._begin_reposition()
 
     def _begin_reposition(self) -> None:
         self.repositioning = True
         self.reposition_elapsed = 0.0
-        self.reposition_duration = self._rng.uniform(0.78, 1.24)
+        base_duration = 1.05 + self.phase * 0.07
+        self.reposition_duration = base_duration * float(self._profile["reposition_duration_scale"])
         self.move_from_x = self.boss_x
         self.move_from_y = self.boss_y
         self.move_to_x, self.move_to_y = self._select_next_waypoint()
@@ -304,62 +498,272 @@ class BulletHellSystem:
             self.idle_anchor_y = self.move_to_y
             self.pattern_shot_timer = 0.0
 
-    def _emit_spiral_step(self, intensity: float) -> None:
-        arms = 3
-        speed = 178.0 + intensity * 34.0
-        self.spiral_angle += 18.0 + intensity * 7.0
+    def _start_phase_transition(self, source_center: tuple[int, int] | None = None) -> None:
+        self.phase_transition_active = True
+        self.phase_transition_stage = "shake"
+        self.phase_transition_timer = 0.0
+        self.phase_transition_from_x = self.boss_x
+        self.phase_transition_from_y = self.boss_y
+        self.phase_pending_break = False
+        self.phase_pending_break_source = None
+        self.repositioning = False
+        self.pattern_timer = 0.0
+        self.pattern_shot_timer = 0.0
+        self._start_phase_break_pulse(source_center)
+
+    def _update_phase_transition(self, dt: float) -> None:
+        if not self.phase_transition_active:
+            return
+
+        self.phase_transition_timer += dt
+        if self.phase_transition_stage == "shake":
+            if self.phase_transition_timer >= self.phase_transition_shake_seconds:
+                self.phase_transition_stage = "return"
+                self.phase_transition_timer = 0.0
+                self.phase_transition_from_x = self.boss_x
+                self.phase_transition_from_y = self.boss_y
+            return
+
+        if self.phase_transition_stage == "return":
+            t = min(1.0, self.phase_transition_timer / max(1e-3, self.phase_transition_return_seconds))
+            eased = t * t * (3.0 - 2.0 * t)
+            self.boss_x = self.phase_transition_from_x + (self.boss_target_x - self.phase_transition_from_x) * eased
+            self.boss_y = self.phase_transition_from_y + (self.boss_target_y - self.phase_transition_from_y) * eased
+            self.idle_anchor_x = self.boss_x
+            self.idle_anchor_y = self.boss_y
+            if t >= 1.0:
+                self.phase_transition_stage = "wait"
+                self.phase_transition_timer = 0.0
+                self.boss_x = self.boss_target_x
+                self.boss_y = self.boss_target_y
+                self.idle_anchor_x = self.boss_target_x
+                self.idle_anchor_y = self.boss_target_y
+            return
+
+        if self.phase_transition_stage == "wait":
+            if self.phase_transition_timer >= self.phase_transition_wait_seconds:
+                self._advance_phase_after_transition()
+
+    def _advance_phase_after_transition(self) -> None:
+        self.phase = min(3, self.phase + 1)
+        self.max_health = self._phase_max_health(self.phase)
+        self.health = self.max_health
+        self.phase_transition_active = False
+        self.phase_transition_stage = "none"
+        self.phase_transition_timer = 0.0
+        self.waypoint_index = -1
+        self.pattern_index = -1
+        self.phase_elapsed_seconds = 0.0
+        self.phase_patterns_seen.clear()
+        self._start_next_pattern(reposition=False)
+
+    def _start_final_defeat(self, source_center: tuple[int, int] | None = None) -> None:
+        self.health = 0.0
+        self.phase_pending_break = False
+        self.phase_pending_break_source = None
+        self.phase_transition_active = False
+        self.phase_transition_stage = "none"
+        self.phase_transition_timer = 0.0
+        self.repositioning = False
+        self.pattern_timer = 0.0
+        self.pattern_shot_timer = 0.0
+        self.final_defeat_active = True
+        self.final_defeat_stage = "pulse"
+        self.final_defeat_timer = 0.0
+        self.final_defeat_from_x = self.boss_x
+        self.final_defeat_from_y = self.boss_y
+        self._start_phase_break_pulse(source_center)
+
+    def _update_final_defeat(self, dt: float) -> None:
+        if not self.final_defeat_active:
+            return
+        self.final_defeat_timer += dt
+
+        if self.final_defeat_stage == "pulse":
+            if not self.phase_break_pulse_active and self.final_defeat_timer >= 0.18:
+                self.final_defeat_stage = "shake"
+                self.final_defeat_timer = 0.0
+            return
+
+        if self.final_defeat_stage == "shake":
+            if self.final_defeat_timer >= self.final_defeat_shake_seconds:
+                self.final_defeat_stage = "exit"
+                self.final_defeat_timer = 0.0
+                self.final_defeat_from_x = self.boss_x
+                self.final_defeat_from_y = self.boss_y
+            return
+
+        if self.final_defeat_stage == "exit":
+            t = min(1.0, self.final_defeat_timer / max(1e-3, self.final_defeat_exit_seconds))
+            eased = t * t * (3.0 - 2.0 * t)
+            self.boss_x = self.final_defeat_from_x + (self.final_defeat_to_x - self.final_defeat_from_x) * eased
+            self.boss_y = self.final_defeat_from_y + (self.final_defeat_to_y - self.final_defeat_from_y) * eased
+            if t >= 1.0:
+                self._finalize_defeat()
+
+    def _finalize_defeat(self) -> None:
+        self.health = 0.0
+        self.defeated = True
+        self.final_defeat_active = False
+        self.final_defeat_stage = "none"
+        self.final_defeat_timer = 0.0
+        self.phase_break_pulse_active = False
+        self.state = self.STATE_INACTIVE
+        self._clear_all_bullets()
+
+    def _clear_all_bullets(self) -> None:
+        self._active_indices.clear()
+        self._free_indices = list(range(self.max_bullets - 1, -1, -1))
+
+    def _start_phase_break_pulse(self, source_center: tuple[int, int] | None) -> None:
+        if source_center is None:
+            cx = self.window_width * 0.22
+            cy = self.play_area_bottom * 0.5
+        else:
+            cx = float(source_center[0])
+            cy = float(source_center[1])
+        self.phase_break_pulse_active = True
+        self.phase_break_pulse_x = cx
+        self.phase_break_pulse_y = cy
+        self.phase_break_pulse_radius = 8.0
+        self.phase_break_pulse_prev_radius = 0.0
+
+    def _update_phase_break_pulse(self, dt: float) -> None:
+        if not self.phase_break_pulse_active:
+            return
+        self.phase_break_pulse_prev_radius = self.phase_break_pulse_radius
+        self.phase_break_pulse_radius += self.phase_break_pulse_speed * dt
+        inner = max(0.0, self.phase_break_pulse_prev_radius - self.phase_break_pulse_width * 0.5)
+        outer = self.phase_break_pulse_radius + self.phase_break_pulse_width * 0.5
+        inner_sq = inner * inner
+        outer_sq = outer * outer
+        survivors: list[int] = []
+        for idx in self._active_indices:
+            bullet = self.bullets[idx]
+            dx = bullet.x - self.phase_break_pulse_x
+            dy = bullet.y - self.phase_break_pulse_y
+            dist_sq = dx * dx + dy * dy
+            if inner_sq <= dist_sq <= outer_sq:
+                self._free_indices.append(idx)
+                continue
+            survivors.append(idx)
+        self._active_indices = survivors
+        if self.phase_break_pulse_radius >= self.phase_break_pulse_max_radius:
+            self.phase_break_pulse_active = False
+
+    def _draw_phase_break_pulse(self, surface: pygame.Surface) -> None:
+        if not self.phase_break_pulse_active:
+            return
+        progress = min(1.0, self.phase_break_pulse_radius / max(1.0, self.phase_break_pulse_max_radius))
+        alpha = int(max(0.0, self.phase_break_pulse_base_alpha * (1.0 - progress)))
+        if alpha <= 0:
+            return
+        pulse_layer = pygame.Surface((self.window_width, self.play_area_bottom), pygame.SRCALPHA)
+        center = (int(round(self.phase_break_pulse_x)), int(round(self.phase_break_pulse_y)))
+        radius = max(1, int(round(self.phase_break_pulse_radius)))
+        width = max(2, int(round(self.phase_break_pulse_width)))
+        pygame.draw.circle(pulse_layer, (255, 255, 255, alpha), center, radius, width)
+        pygame.draw.circle(
+            pulse_layer,
+            (210, 240, 255, max(0, alpha - 70)),
+            center,
+            max(1, radius - width),
+            1,
+        )
+        surface.blit(pulse_layer, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+
+    def _emit_spiral_weave(self, intensity: float) -> None:
+        arms = max(3, min(8, 3 + (1 if self.phase >= 2 else 0) + int(self._profile["count_add"])))
+        speed = (170.0 + self.phase * 14.0 + intensity * 26.0) * float(self._profile["speed_scale"])
+        self.spiral_angle += 14.0 + self.phase * 4.0
         step = 360.0 / float(arms)
         for idx in range(arms):
             angle = self.spiral_angle + idx * step
             self._spawn_by_angle(angle, speed=speed)
-        if self._rng.random() < 0.35 + intensity * 0.25:
-            self._spawn_by_angle(self.spiral_angle + 164.0, speed=speed * 0.94)
-            self._spawn_by_angle(self.spiral_angle - 164.0, speed=speed * 0.94)
+        if self.phase >= 2:
+            self._spawn_by_angle(self.spiral_angle + 180.0, speed=speed * 0.90)
 
     def _emit_petal_fan(self, bird_rect: pygame.Rect, intensity: float) -> None:
         target_angle = self._angle_to_target(float(bird_rect.centerx), float(bird_rect.centery))
-        spread = 76.0 - intensity * 12.0
-        bullets = 6 + int(round(2.0 * intensity))
-        speed = 216.0 + intensity * 44.0
+        spread = 74.0 - self.phase * 6.0
+        bullets = max(4, 5 + self.phase + int(self._profile["count_add"]))
+        speed = (208.0 + self.phase * 16.0 + intensity * 20.0) * float(self._profile["speed_scale"])
         if bullets <= 1:
             self._spawn_by_angle(target_angle, speed=speed)
             return
         side_bias = 10.0 * self.fan_flip
-        for center_offset in (-14.0, 14.0):
+        for center_offset in (-16.0, 16.0):
             start = target_angle + center_offset + side_bias - spread * 0.5
             delta = spread / float(bullets - 1)
             for idx in range(bullets):
                 angle = start + idx * delta
-                scale = 0.94 if (idx % 2 == 0) else 1.02
+                scale = 0.95 if (idx % 2 == 0) else 1.02
                 self._spawn_by_angle(angle, speed=speed * scale)
         self.fan_flip *= -1.0
 
     def _emit_curtain_wave(self, intensity: float) -> None:
-        self.curtain_phase += 0.62
-        center = 182.0 + math.sin(self.curtain_phase) * 18.0
-        spread = 66.0
-        bullets = 5
-        speed = 166.0 + intensity * 30.0
+        self.curtain_phase += 0.54
+        center = 176.0 + math.sin(self.curtain_phase * 0.90) * 12.0
+        spread = 50.0 + self.phase * 5.0
+        bullets = max(3, 3 + self.phase + max(0, int(self._profile["count_add"])))
+        speed = (140.0 + self.phase * 12.0 + intensity * 16.0) * float(self._profile["speed_scale"])
         start = center - spread * 0.5
-        delta = spread / float(bullets - 1)
+        delta = spread / float(max(1, bullets - 1))
         mid = (bullets - 1) * 0.5
         for idx in range(bullets):
             angle = start + idx * delta
-            y_offset = (idx - mid) * 8.0 + math.sin(self.curtain_phase + idx * 0.65) * 4.0
+            y_offset = (idx - mid) * 7.0 + math.sin(self.curtain_phase + idx * 0.58) * 3.2
             self._spawn_by_angle(angle, speed=speed, y_offset=y_offset)
 
-    def _emit_needle_chase(self, bird_rect: pygame.Rect, intensity: float) -> None:
-        wobble_target_y = float(bird_rect.centery) + math.sin(self.pattern_timer * 4.2) * 24.0
-        base = self._angle_to_target(float(bird_rect.centerx), wobble_target_y)
-        speed = 258.0 + intensity * 34.0
-        self._spawn_by_angle(base - 10.0, speed=speed)
-        self._spawn_by_angle(base, speed=speed * 1.02)
-        self._spawn_by_angle(base + 10.0, speed=speed)
-        if self._rng.random() < 0.22 + intensity * 0.12:
-            side = 26.0 * self.fan_flip
-            self._spawn_by_angle(base + side, speed=speed * 0.88)
-            self._spawn_by_angle(base - side, speed=speed * 0.88)
-            self.fan_flip *= -1.0
+    def _emit_cross_burst(self, intensity: float) -> None:
+        speed = (188.0 + self.phase * 20.0 + intensity * 22.0) * float(self._profile["speed_scale"])
+        self.cross_angle += 10.0
+        bases = [self.cross_angle, self.cross_angle + 90.0, self.cross_angle + 180.0, self.cross_angle + 270.0]
+        if self.phase >= 2:
+            bases.extend(
+                [
+                    self.cross_angle + 45.0,
+                    self.cross_angle + 135.0,
+                    self.cross_angle + 225.0,
+                    self.cross_angle + 315.0,
+                ]
+            )
+        for angle in bases:
+            self._spawn_by_angle(angle, speed=speed)
+
+    def _emit_ring_ripple(self, intensity: float) -> None:
+        count = max(8, 10 + self.phase * 2 + int(self._profile["count_add"]))
+        speed = (154.0 + self.phase * 12.0 + intensity * 20.0) * float(self._profile["speed_scale"])
+        self.ring_angle += 11.0 + self.phase * 1.5
+        step = 360.0 / float(count)
+        for idx in range(count):
+            angle = self.ring_angle + idx * step
+            self._spawn_by_angle(angle, speed=speed)
+
+    def _emit_sweep_stream(self, bird_rect: pygame.Rect, intensity: float) -> None:
+        target = self._angle_to_target(float(bird_rect.centerx), float(bird_rect.centery))
+        self.sweep_phase += 0.36 + self.phase * 0.06
+        sweep = math.sin(self.sweep_phase) * (42.0 - self.phase * 4.0)
+        base = target + sweep
+        speed = (238.0 + self.phase * 16.0 + intensity * 26.0) * float(self._profile["speed_scale"])
+        offsets = (-8.5, 0.0, 8.5)
+        if self.phase >= 3:
+            offsets = (-15.0, -6.5, 0.0, 6.5, 15.0)
+        for offset in offsets:
+            scale = 1.0 if abs(offset) <= 1e-3 else 0.94
+            self._spawn_by_angle(base + offset, speed=speed * scale)
+
+    def _emit_lance_volley(self, bird_rect: pygame.Rect, intensity: float) -> None:
+        base = self._angle_to_target(float(bird_rect.centerx), float(bird_rect.centery))
+        speed = (266.0 + self.phase * 18.0 + intensity * 30.0) * float(self._profile["speed_scale"])
+        self._spawn_by_angle(base, speed=speed * 1.04)
+        self._spawn_by_angle(base - 6.0, speed=speed)
+        self._spawn_by_angle(base + 6.0, speed=speed)
+        self._spawn_by_angle(base - 16.0, speed=speed * 0.90)
+        self._spawn_by_angle(base + 16.0, speed=speed * 0.90)
+        if self.phase >= 3:
+            self._spawn_by_angle(base - 28.0, speed=speed * 0.84)
+            self._spawn_by_angle(base + 28.0, speed=speed * 0.84)
 
     def _spawn_by_angle(
         self,
@@ -379,7 +783,6 @@ class BulletHellSystem:
     def _spawn(self, vx: float, vy: float, *, x_offset: float = 0.0, y_offset: float = 0.0) -> bool:
         if not self._free_indices:
             return False
-
         idx = self._free_indices.pop()
         bullet = self.bullets[idx]
         bullet.x = self.boss_x + x_offset
@@ -414,8 +817,20 @@ class BulletHellSystem:
     def _draw_boss(self, surface: pygame.Surface) -> None:
         center_x = int(round(self.boss_x))
         center_y = int(round(self.boss_y))
-        aura_radius = 54 if self.state == self.STATE_FIRING else 42
-        aura_alpha = 44 if self.state == self.STATE_FIRING else 26
+        if self.phase_transition_active and self.phase_transition_stage == "shake":
+            progress = min(1.0, self.phase_transition_timer / max(1e-3, self.phase_transition_shake_seconds))
+            amplitude = int(round((1.0 - progress) * 9.0))
+            if amplitude > 0:
+                center_x += self._rng.randint(-amplitude, amplitude)
+                center_y += self._rng.randint(-amplitude, amplitude)
+        if self.final_defeat_active and self.final_defeat_stage == "shake":
+            progress = min(1.0, self.final_defeat_timer / max(1e-3, self.final_defeat_shake_seconds))
+            amplitude = int(round((1.0 - progress) * 11.0))
+            if amplitude > 0:
+                center_x += self._rng.randint(-amplitude, amplitude)
+                center_y += self._rng.randint(-amplitude, amplitude)
+        aura_radius = 56 if self.state == self.STATE_FIRING else 44
+        aura_alpha = 46 if self.state == self.STATE_FIRING else 28
         aura_surface = pygame.Surface((aura_radius * 2, aura_radius * 2), pygame.SRCALPHA)
         pygame.draw.circle(
             aura_surface,
@@ -450,29 +865,25 @@ class BulletHellSystem:
         dy = target_y - self.boss_y
         return math.degrees(math.atan2(dy, dx))
 
-    def _build_waypoints(self) -> list[tuple[float, float]]:
-        x_values = (0.62, 0.70, 0.78, 0.84)
-        y_values = (0.22, 0.34, 0.46, 0.58)
-        points: list[tuple[float, float]] = []
-        for xi in x_values:
-            for yi in y_values:
-                points.append((self.window_width * xi, self.play_area_bottom * yi))
-        return points
+    def _build_waypoints_map(self) -> dict[int, list[tuple[float, float]]]:
+        return {
+            1: self._waypoints_from_percent(((0.79, 0.24), (0.84, 0.33), (0.72, 0.29), (0.82, 0.22))),
+            2: self._waypoints_from_percent(((0.70, 0.22), (0.82, 0.26), (0.76, 0.42), (0.66, 0.34), (0.84, 0.38))),
+            3: self._waypoints_from_percent(((0.64, 0.18), (0.86, 0.22), (0.74, 0.32), (0.62, 0.46), (0.82, 0.52), (0.70, 0.58))),
+        }
+
+    def _waypoints_from_percent(self, points: tuple[tuple[float, float], ...]) -> list[tuple[float, float]]:
+        out: list[tuple[float, float]] = []
+        for px, py in points:
+            out.append((self.window_width * px, self.play_area_bottom * py))
+        return out
 
     def _select_next_waypoint(self) -> tuple[float, float]:
-        candidates: list[tuple[int, tuple[float, float]]] = []
-        current = (self.boss_x, self.boss_y)
-        for idx, point in enumerate(self.waypoints):
-            if idx == self._last_waypoint_index:
-                continue
-            if math.hypot(point[0] - current[0], point[1] - current[1]) < 90.0:
-                continue
-            candidates.append((idx, point))
-        if not candidates:
-            candidates = list(enumerate(self.waypoints))
-        idx, point = self._rng.choice(candidates)
-        self._last_waypoint_index = idx
-        return point
+        waypoints = self.phase_waypoints.get(self.phase, self.phase_waypoints[1])
+        if not waypoints:
+            return self.boss_target_x, self.boss_target_y
+        self.waypoint_index = (self.waypoint_index + 1) % len(waypoints)
+        return waypoints[self.waypoint_index]
 
     def _next_sprite_index(self) -> int:
         if not self.bullet_frames:
@@ -480,3 +891,107 @@ class BulletHellSystem:
         idx = self._color_cycle_index % len(self.bullet_frames)
         self._color_cycle_index += 1
         return idx
+
+    def _apply_difficulty(self, difficulty: str) -> None:
+        if difficulty not in DIFFICULTY_LEVELS:
+            difficulty = DIFFICULTY_NORMAL
+        if difficulty == self.difficulty:
+            return
+        old_ratio = self.health_ratio
+        self.difficulty = difficulty
+        self._profile = self._difficulty_profile(difficulty)
+        self.phase_health = tuple(self._profile["phase_health"])
+        self.damage_per_pipe = float(self._profile["damage_per_pipe"])
+        if not self.is_active:
+            self.max_health = self._phase_max_health(1)
+            self.health = self.max_health
+            return
+        if self.defeated:
+            self.max_health = self._phase_max_health(self.phase)
+            self.health = 0.0
+            return
+        self.max_health = self._phase_max_health(self.phase)
+        self.health = max(1.0, self.max_health * old_ratio)
+
+    def _difficulty_profile(self, difficulty: str) -> dict[str, float | int]:
+        profiles: dict[str, dict[str, float | int]] = {
+            DIFFICULTY_EASY: {
+                "phase_health": (130, 150, 170),
+                "damage_per_pipe": 7,
+                "speed_scale": 0.84,
+                "interval_scale": 1.22,
+                "count_add": -1,
+                "duration_scale": 1.15,
+                "reposition_duration_scale": 1.14,
+            },
+            DIFFICULTY_NORMAL: {
+                "phase_health": (170, 180, 200),
+                "damage_per_pipe": 6,
+                "speed_scale": 1.00,
+                "interval_scale": 1.00,
+                "count_add": 0,
+                "duration_scale": 1.00,
+                "reposition_duration_scale": 1.00,
+            },
+            DIFFICULTY_HARD: {
+                "phase_health": (170, 210, 250),
+                "damage_per_pipe": 5,
+                "speed_scale": 1.12,
+                "interval_scale": 0.88,
+                "count_add": 1,
+                "duration_scale": 0.92,
+                "reposition_duration_scale": 0.88,
+            },
+            DIFFICULTY_LUNATIC: {
+                "phase_health": (200, 240, 280),
+                "damage_per_pipe": 4,
+                "speed_scale": 1.24,
+                "interval_scale": 0.76,
+                "count_add": 2,
+                "duration_scale": 0.86,
+                "reposition_duration_scale": 0.76,
+            },
+        }
+        return profiles.get(difficulty, profiles[DIFFICULTY_NORMAL])
+
+    def _current_intensity(self, score: int) -> float:
+        phase_base = 0.20 + (self.phase - 1) * 0.33
+        score_extra = min(0.20, max(0.0, (score - self.trigger_score) / 120.0))
+        return max(0.0, min(1.0, phase_base + score_extra))
+
+    def _pattern_duration(self, pattern: str) -> float:
+        base = self.pattern_base_duration.get(pattern, 5.0)
+        return max(3.8, base * float(self._profile["duration_scale"]))
+
+    def _pattern_interval(self, pattern: str) -> float:
+        base = self.pattern_base_interval.get(pattern, 0.2)
+        interval = base * float(self._profile["interval_scale"])
+        if self.phase == 2:
+            interval *= 0.92
+        elif self.phase == 3:
+            interval *= 0.84
+        return max(0.10, interval)
+
+    def _phase_min_seconds(self) -> float:
+        base_map = {1: 15.0, 2: 20.0, 3: 24.0}
+        base = base_map.get(self.phase, 18.0)
+        return base * max(0.80, float(self._profile["duration_scale"]))
+
+    def _phase_break_ready(self) -> bool:
+        sequence = self.phase_pattern_cycle.get(self.phase, self.phase_pattern_cycle[1])
+        shown_all = all(name in self.phase_patterns_seen for name in sequence)
+        return shown_all and self.phase_elapsed_seconds >= self._phase_min_seconds()
+
+    def _phase_max_health(self, phase: int) -> float:
+        phase = max(1, min(3, int(phase)))
+        return float(self.phase_health[phase - 1])
+
+    def _defeat(self) -> None:
+        self.health = 0.0
+        self.defeated = True
+        self.phase_transition_active = False
+        self.phase_transition_stage = "none"
+        self.phase_transition_timer = 0.0
+        self.phase_break_pulse_active = False
+        self.state = self.STATE_INACTIVE
+        self._clear_all_bullets()

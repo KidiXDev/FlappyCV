@@ -5,6 +5,16 @@ from pathlib import Path
 
 CAPTURE_CAMERA = "camera"
 CAPTURE_VIDEO = "video"
+DIFFICULTY_EASY = "easy"
+DIFFICULTY_NORMAL = "normal"
+DIFFICULTY_HARD = "hard"
+DIFFICULTY_LUNATIC = "lunatic"
+DIFFICULTY_LEVELS = (
+    DIFFICULTY_EASY,
+    DIFFICULTY_NORMAL,
+    DIFFICULTY_HARD,
+    DIFFICULTY_LUNATIC,
+)
 
 FPS = 60
 DEFAULT_WINDOW_SIZE = (1280, 720)
@@ -44,3 +54,4 @@ class GameSettings:
     video_path: str = ""
     show_landmarks: bool = False
     show_fps_counter: bool = False
+    difficulty: str = DIFFICULTY_NORMAL

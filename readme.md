@@ -58,6 +58,10 @@ assets/
 - Bullet sequence: files are loaded in numeric order from filename digits (`bullet_1`, `bullet_2`, ...), then cycled repeatedly for color variation.
 - Bullet orientation: source bullet art is expected to face **up** (front at top); runtime rotates each bullet to movement direction.
 - Boss battle music: `assets/audio/boss-battle.mp3` (fades in when boss phase starts, default BGM fades out).
+- Boss now has health + 3 phases. Passing pipes during boss battle damages the boss.
+- Boss pattern cycles are fixed and longer-duration, with expanded pattern variety (more than 4).
+- After boss defeat, gameplay returns to regular Flappy Bird flow.
+- Difficulty affects boss battle: `Easy`, `Normal`, `Hard`, `Lunatic` (set in **Options**).
 
 ## Setup
 
