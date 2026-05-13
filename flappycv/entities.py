@@ -12,6 +12,7 @@ from .config import PIPE_GAP, PIPE_MARGIN
 class PipePair:
     top: pygame.Rect
     bottom: pygame.Rect
+    x: float
     scored: bool = False
 
 
@@ -37,13 +38,14 @@ class PipeField:
         bottom = self.template.copy()
         bottom.x = self.window_width
         bottom.y = top.y + pipe_height + PIPE_GAP
-        self.pipes.append(PipePair(top=top, bottom=bottom))
+        self.pipes.append(PipePair(top=top, bottom=bottom, x=float(self.window_width)))
 
     def update(self, speed: float, dt: float) -> None:
-        move_px = int(speed * dt)
         for pair in self.pipes:
-            pair.top.x -= move_px
-            pair.bottom.x -= move_px
+            pair.x -= speed * dt
+            draw_x = int(round(pair.x))
+            pair.top.x = draw_x
+            pair.bottom.x = draw_x
         self.pipes = [pair for pair in self.pipes if pair.top.right > 0]
 
     def collides(self, rect: pygame.Rect) -> bool:
@@ -59,4 +61,3 @@ class PipeField:
                 pair.scored = True
                 gained += 1
         return gained
-

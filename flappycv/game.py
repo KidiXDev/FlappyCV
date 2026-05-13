@@ -46,6 +46,7 @@ class FlappyCVApp:
         self.screen = pygame.display.set_mode(self.window_size)
         self.clock = pygame.time.Clock()
         self.running = True
+        self.current_fps = float(FPS)
 
         self.assets = AssetBank(self.window_size)
         self.audio = AudioManager()
@@ -64,6 +65,9 @@ class FlappyCVApp:
     def run(self) -> None:
         while self.running:
             dt = self.clock.tick(FPS) / 1000.0
+            measured_fps = self.clock.get_fps()
+            if measured_fps > 0.0:
+                self.current_fps = self.current_fps * 0.9 + measured_fps * 0.1
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     self.request_quit()
@@ -76,6 +80,7 @@ class FlappyCVApp:
             if self.current_scene is not None:
                 self.current_scene.update(dt)
                 self.current_scene.draw(self.screen)
+            self._draw_debug_overlay()
             pygame.display.flip()
 
         self.shutdown()
@@ -137,6 +142,7 @@ class FlappyCVApp:
     def _sanitize_settings(self) -> None:
         self.settings.master_volume = max(0.0, min(1.0, self.settings.master_volume))
         self.settings.camera_index = max(0, int(self.settings.camera_index))
+        self.settings.show_fps_counter = bool(self.settings.show_fps_counter)
 
         if self.settings.camera_index not in self.available_cameras:
             self.settings.camera_index = self.available_cameras[0]
@@ -156,6 +162,17 @@ class FlappyCVApp:
             if video_size is not None:
                 return video_size
         return DEFAULT_WINDOW_SIZE
+
+    def _draw_debug_overlay(self) -> None:
+        if not self.settings.show_fps_counter:
+            return
+        text = self.assets.fonts.small.render(f"FPS: {self.current_fps:.1f}", True, (232, 249, 255))
+        rect = text.get_rect(topright=(self.window_size[0] - 18, 16))
+        panel = pygame.Surface((rect.width + 16, rect.height + 10), pygame.SRCALPHA)
+        pygame.draw.rect(panel, (9, 24, 46, 176), panel.get_rect(), border_radius=8)
+        pygame.draw.rect(panel, (128, 202, 255, 132), panel.get_rect(), 1, border_radius=8)
+        self.screen.blit(panel, (rect.left - 8, rect.top - 5))
+        self.screen.blit(text, rect)
 
     @staticmethod
     def _sanitize_window_size(size: tuple[int, int]) -> tuple[int, int]:

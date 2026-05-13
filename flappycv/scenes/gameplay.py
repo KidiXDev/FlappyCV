@@ -24,10 +24,28 @@ class GameplayScene(Scene):
         self.window_width, self.window_height = self.app.window_size
         self.bird_image = self.app.assets.sprites.bird
         self.pipe_image = self.app.assets.sprites.pipe
+        self.ground_image = self.app.assets.sprites.ground
+        self.ground_width = self.ground_image.get_width()
+        self.ground_height = self.ground_image.get_height()
+        self.play_area_bottom = self.window_height - self.ground_height
+
         self.pipe_image_top = pygame.transform.flip(self.pipe_image, False, True)
-        self.pipe_field = PipeField(self.pipe_image.get_rect(), self.app.window_size)
+        self.pipe_field = PipeField(self.pipe_image.get_rect(), (self.window_width, self.play_area_bottom))
         self.bird_rect = self.bird_image.get_rect()
+        self.bird_center_y = float(self.bird_rect.centery)
+        self.smoothed_marker_y: float | None = None
+
         self.last_frame_surface: pygame.Surface | None = None
+        self.last_landmarks = None
+        self.tracking_interval = 1.0 / 30.0
+        self.tracking_cooldown = 0.0
+
+        self.frame_buffer = pygame.Surface(self.app.window_size).convert()
+        self.camera_overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
+        self.camera_overlay.fill((11, 23, 47, 88))
+        self.pause_overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
+        self.pause_overlay.fill((6, 14, 27, 120))
+
         self.score = 0
         self.stage = 1
         self.stage_timer = 0.0
@@ -44,6 +62,8 @@ class GameplayScene(Scene):
         self.death_total_seconds = 0.95
         self.death_shake_seconds = 0.34
         self.death_freeze_seconds = 0.08
+        self.ground_scroll_x = 0.0
+        self.ground_scroll_speed = 210.0
         self.rng = random.Random()
         self._reset_round()
 
@@ -97,6 +117,8 @@ class GameplayScene(Scene):
 
         speed = BASE_PIPE_SPEED + (self.stage - 1) * PIPE_SPEED_PER_STAGE
         self.pipe_field.update(speed, dt)
+        self.ground_scroll_speed = max(140.0, speed * 0.72)
+        self._update_ground_scroll(dt)
         self._apply_manual_fallback_input(dt)
 
         gained = self.pipe_field.update_score(self.bird_rect.centerx)
@@ -108,14 +130,15 @@ class GameplayScene(Scene):
             self._start_death_sequence()
 
     def draw(self, surface: pygame.Surface) -> None:
-        frame_surface = pygame.Surface(self.app.window_size)
+        frame_surface = self.frame_buffer
 
         if self.last_frame_surface is not None:
-            camera_surface = pygame.transform.smoothscale(self.last_frame_surface, self.app.window_size)
-            frame_surface.blit(camera_surface, (0, 0))
-            overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
-            overlay.fill((11, 23, 47, 88))
-            frame_surface.blit(overlay, (0, 0))
+            if self.last_frame_surface.get_size() == self.app.window_size:
+                frame_surface.blit(self.last_frame_surface, (0, 0))
+            else:
+                camera_surface = pygame.transform.scale(self.last_frame_surface, self.app.window_size)
+                frame_surface.blit(camera_surface, (0, 0))
+            frame_surface.blit(self.camera_overlay, (0, 0))
         else:
             draw_gradient(frame_surface, (12, 56, 96), (50, 132, 177))
 
@@ -123,6 +146,7 @@ class GameplayScene(Scene):
             frame_surface.blit(self.pipe_image_top, pair.top)
             frame_surface.blit(self.pipe_image, pair.bottom)
         frame_surface.blit(self.bird_image, self.bird_rect)
+        self._draw_ground(frame_surface)
 
         self._draw_hud(frame_surface)
 
@@ -131,7 +155,10 @@ class GameplayScene(Scene):
         elif self.no_face_seconds >= 1.0 and not self.is_dying:
             fonts = self.app.assets.fonts
             text = fonts.small.render("Face not detected - adjust camera position.", True, (251, 236, 168))
-            frame_surface.blit(text, text.get_rect(center=(self.window_width // 2, self.window_height - 48)))
+            frame_surface.blit(
+                text,
+                text.get_rect(center=(self.window_width // 2, self.play_area_bottom - 24)),
+            )
 
         if self.is_dying:
             sx, sy = self._death_shake_offset()
@@ -157,9 +184,7 @@ class GameplayScene(Scene):
         surface.blit(high, (panel.left + 16, panel.bottom - high.get_height() - 10))
 
     def _draw_paused_overlay(self, surface: pygame.Surface) -> None:
-        overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
-        overlay.fill((6, 14, 27, 120))
-        surface.blit(overlay, (0, 0))
+        surface.blit(self.pause_overlay, (0, 0))
         panel = pygame.Rect(0, 0, 360, 160)
         panel.center = (self.window_width // 2, self.window_height // 2)
         draw_panel(surface, panel, alpha=210)
@@ -175,23 +200,33 @@ class GameplayScene(Scene):
             self.no_face_seconds += dt
             return
 
-        marker, landmarks = self.app.face_tracker.nose_y(frame)
-        if self.app.settings.show_landmarks and landmarks is not None:
-            self.app.face_tracker.draw_landmarks(frame, landmarks)
+        self.tracking_cooldown -= dt
+        if self.tracking_cooldown <= 0.0:
+            self.tracking_cooldown += self.tracking_interval
+            marker, landmarks = self.app.face_tracker.nose_y(frame)
+            if marker is not None:
+                if self.smoothed_marker_y is None:
+                    self.smoothed_marker_y = marker
+                else:
+                    marker_blend = min(1.0, dt * 9.0)
+                    self.smoothed_marker_y += (marker - self.smoothed_marker_y) * marker_blend
+            self.last_landmarks = landmarks
+
+        if self.app.settings.show_landmarks and self.last_landmarks is not None:
+            self.app.face_tracker.draw_landmarks(frame, self.last_landmarks)
 
         frame = cv.flip(frame, 1)
         self.last_frame_surface = bgr_to_pygame_surface(frame)
 
-        if marker is None:
+        if self.smoothed_marker_y is None:
             self.no_face_seconds += dt
             return
 
         self.no_face_seconds = 0.0
-        target_center_y = int((marker - 0.5) * 1.55 * self.window_height + self.window_height / 2)
+        target_center_y = (self.smoothed_marker_y - 0.5) * 1.55 * self.play_area_bottom + self.play_area_bottom / 2.0
         blend = min(1.0, dt * 15.0)
-        self.bird_rect.centery += int((target_center_y - self.bird_rect.centery) * blend)
-        self.bird_rect.top = max(0, self.bird_rect.top)
-        self.bird_rect.bottom = min(self.window_height, self.bird_rect.bottom)
+        self.bird_center_y += (target_center_y - self.bird_center_y) * blend
+        self._sync_bird_rect_from_float()
 
     def _apply_manual_fallback_input(self, dt: float) -> None:
         direction = 0
@@ -201,9 +236,8 @@ class GameplayScene(Scene):
             direction += 1
         if direction == 0:
             return
-        self.bird_rect.centery += int(direction * 420 * dt)
-        self.bird_rect.top = max(0, self.bird_rect.top)
-        self.bird_rect.bottom = min(self.window_height, self.bird_rect.bottom)
+        self.bird_center_y += direction * 420.0 * dt
+        self._sync_bird_rect_from_float()
 
     def _start_death_sequence(self) -> None:
         if self.is_dying:
@@ -223,9 +257,11 @@ class GameplayScene(Scene):
 
         if self.death_timer > self.death_freeze_seconds:
             self.death_velocity += 1400.0 * dt
-            self.bird_rect.centery += int(self.death_velocity * dt)
-            if self.bird_rect.bottom >= self.window_height:
-                self.bird_rect.bottom = self.window_height
+            self.bird_center_y += self.death_velocity * dt
+            self._sync_bird_rect_from_float(clamp_to_playfield=False)
+            if self.bird_rect.bottom >= self.play_area_bottom:
+                self.bird_rect.bottom = self.play_area_bottom
+                self.bird_center_y = float(self.bird_rect.centery)
                 self.death_velocity = 0.0
 
         if self.death_finished:
@@ -256,7 +292,30 @@ class GameplayScene(Scene):
             self.stage += 1
 
     def _bird_outside_bounds(self) -> bool:
-        return self.bird_rect.top <= 0 or self.bird_rect.bottom >= self.window_height
+        return self.bird_rect.top <= 0 or self.bird_rect.bottom >= self.play_area_bottom
+
+    def _update_ground_scroll(self, dt: float) -> None:
+        self.ground_scroll_x += self.ground_scroll_speed * dt
+        loop_width = float(self.ground_width)
+        if self.ground_scroll_x >= loop_width:
+            self.ground_scroll_x %= loop_width
+
+    def _draw_ground(self, surface: pygame.Surface) -> None:
+        start_x = -int(self.ground_scroll_x)
+        y = self.play_area_bottom
+        x = start_x
+        while x < self.window_width:
+            surface.blit(self.ground_image, (x, y))
+            x += self.ground_width
+
+    def _sync_bird_rect_from_float(self, clamp_to_playfield: bool = True) -> None:
+        half_h = self.bird_rect.height / 2.0
+        min_center = half_h
+        max_center = self.play_area_bottom - half_h if clamp_to_playfield else self.window_height - half_h
+        if max_center < min_center:
+            max_center = min_center
+        self.bird_center_y = max(min_center, min(max_center, self.bird_center_y))
+        self.bird_rect.centery = int(round(self.bird_center_y))
 
     def _reset_round(self) -> None:
         self.score = 0
@@ -272,7 +331,12 @@ class GameplayScene(Scene):
         self.death_velocity = 0.0
         self.death_finished = False
         self.death_sfx_channel = None
+        self.ground_scroll_x = 0.0
+        self.smoothed_marker_y = None
+        self.last_landmarks = None
+        self.tracking_cooldown = 0.0
         self.last_frame_surface = None
         self.pipe_field.reset()
         self.bird_rect = self.bird_image.get_rect()
         self.bird_rect.center = (self.window_width // 6, self.window_height // 2)
+        self.bird_center_y = float(self.bird_rect.centery)

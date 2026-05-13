@@ -27,8 +27,8 @@ class OptionsScene(Scene):
         control_w = row_right - (row_left + 280)
         self.value_x = row_left + 280
         row_h = 46
-        row_gap = 70
-        first_row_y = self.panel.top + 142
+        row_gap = 54
+        first_row_y = self.panel.top + 126
 
         self.volume_slider = Slider(
             pygame.Rect(self.value_x, first_row_y, control_w, row_h),
@@ -45,9 +45,14 @@ class OptionsScene(Scene):
             value=self.local_settings.show_landmarks,
             callback=self._on_landmarks_changed,
         )
+        self.fps_toggle = Toggle(
+            pygame.Rect(self.value_x, first_row_y + row_gap * 3, 96, 42),
+            value=self.local_settings.show_fps_counter,
+            callback=self._on_fps_changed,
+        )
 
         self.capture_mode_selector = Selector(
-            pygame.Rect(self.value_x, first_row_y + row_gap * 3, control_w, row_h),
+            pygame.Rect(self.value_x, first_row_y + row_gap * 4, control_w, row_h),
             items=["Camera", "Video File"],
             selected_index=0 if self.local_settings.capture_mode == CAPTURE_CAMERA else 1,
             callback=self._on_capture_mode_changed,
@@ -59,7 +64,7 @@ class OptionsScene(Scene):
         if self.local_settings.camera_index in self.camera_values:
             camera_selected = self.camera_values.index(self.local_settings.camera_index)
         self.camera_selector = Selector(
-            pygame.Rect(self.value_x, first_row_y + row_gap * 4, control_w, row_h),
+            pygame.Rect(self.value_x, first_row_y + row_gap * 5, control_w, row_h),
             items=camera_labels,
             selected_index=camera_selected,
             callback=self._on_camera_changed,
@@ -71,7 +76,7 @@ class OptionsScene(Scene):
         if self.local_settings.video_path in self.video_values:
             video_selected = self.video_values.index(self.local_settings.video_path)
         self.video_selector = Selector(
-            pygame.Rect(self.value_x, first_row_y + row_gap * 5, control_w, row_h),
+            pygame.Rect(self.value_x, first_row_y + row_gap * 6, control_w, row_h),
             items=video_labels,
             selected_index=video_selected,
             callback=self._on_video_changed,
@@ -104,6 +109,7 @@ class OptionsScene(Scene):
         self.volume_slider.handle_event(event)
         self.mute_toggle.handle_event(event)
         self.landmarks_toggle.handle_event(event)
+        self.fps_toggle.handle_event(event)
         self.capture_mode_selector.handle_event(event)
         self.camera_selector.handle_event(event)
         self.video_selector.handle_event(event)
@@ -123,12 +129,13 @@ class OptionsScene(Scene):
 
         label_color = (209, 235, 250)
         row_left = self.panel.left + 42
-        first_row_y = self.panel.top + 142
-        row_gap = 70
+        first_row_y = self.panel.top + 126
+        row_gap = 54
         labels = [
             "Master Volume",
             "Mute",
             "Show Face Mesh",
+            "Show FPS Counter",
             "Capture Source",
             "Camera Device",
             "Video Capture",
@@ -144,6 +151,7 @@ class OptionsScene(Scene):
 
         self.mute_toggle.draw(surface)
         self.landmarks_toggle.draw(surface)
+        self.fps_toggle.draw(surface)
         self.capture_mode_selector.draw(surface, fonts.body)
 
         if self.local_settings.capture_mode == CAPTURE_CAMERA:
@@ -154,7 +162,8 @@ class OptionsScene(Scene):
             hint = "Drop video files in assets/videos to select here."
 
         hint_text = fonts.small.render(hint, True, (186, 222, 247))
-        surface.blit(hint_text, (self.panel.left + 42, self.panel.bottom - 132))
+        hint_y = min(self.video_selector.rect.bottom + 10, self.back_button.rect.top - hint_text.get_height() - 10)
+        surface.blit(hint_text, (self.panel.left + 42, hint_y))
 
         self.back_button.draw(surface)
         self.refresh_button.draw(surface)
@@ -178,6 +187,7 @@ class OptionsScene(Scene):
         self.volume_slider.value = self.local_settings.master_volume
         self.mute_toggle.value = self.local_settings.muted
         self.landmarks_toggle.value = self.local_settings.show_landmarks
+        self.fps_toggle.value = self.local_settings.show_fps_counter
         self.capture_mode_selector.selected_index = 0 if self.local_settings.capture_mode == CAPTURE_CAMERA else 1
 
         if self.local_settings.camera_index in self.camera_values:
@@ -202,6 +212,9 @@ class OptionsScene(Scene):
 
     def _on_landmarks_changed(self, value: bool) -> None:
         self.local_settings.show_landmarks = value
+
+    def _on_fps_changed(self, value: bool) -> None:
+        self.local_settings.show_fps_counter = value
 
     def _on_capture_mode_changed(self, index: int) -> None:
         if index == 0:

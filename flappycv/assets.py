@@ -20,6 +20,7 @@ class FontPack:
 class SpritePack:
     bird: pygame.Surface
     pipe: pygame.Surface
+    ground: pygame.Surface
 
 
 class AssetBank:
@@ -45,11 +46,14 @@ class AssetBank:
     def _load_sprites(self) -> SpritePack:
         bird = self._load_image(self.sprite_dir / "bird_sprite.png")
         pipe = self._load_image(self.sprite_dir / "pipe_sprite_single.png")
+        ground = self._load_image(self.sprite_dir / "ground.png")
 
         if bird is None:
             bird = self._build_placeholder_bird()
         if pipe is None:
             pipe = self._build_placeholder_pipe()
+        if ground is None:
+            ground = self._build_placeholder_ground()
 
         target_bird_h = max(26, min(44, int(self.window_size[1] * 0.056)))
         bird_ratio = target_bird_h / max(1, bird.get_height())
@@ -61,7 +65,16 @@ class AssetBank:
         target_pipe_h = max(int(self.window_size[1] * 0.58), int(pipe.get_height() * pipe_ratio))
         pipe = pygame.transform.smoothscale(pipe, (target_pipe_w, target_pipe_h))
 
-        return SpritePack(bird=bird.convert_alpha(), pipe=pipe.convert_alpha())
+        target_ground_h = max(40, min(76, int(self.window_size[1] * 0.09)))
+        ground_ratio = target_ground_h / max(1, ground.get_height())
+        target_ground_w = max(120, int(ground.get_width() * ground_ratio))
+        ground = pygame.transform.scale(ground, (target_ground_w, target_ground_h))
+
+        return SpritePack(
+            bird=bird.convert_alpha(),
+            pipe=pipe.convert_alpha(),
+            ground=ground.convert_alpha(),
+        )
 
     @staticmethod
     def _load_image(path: Path) -> pygame.Surface | None:
@@ -92,4 +105,15 @@ class AssetBank:
         cap_rect = pygame.Rect(0, 0, width, 32)
         pygame.draw.rect(surface, (67, 204, 88), cap_rect, border_radius=6)
         pygame.draw.rect(surface, (36, 126, 56), cap_rect, 4, border_radius=6)
+        return surface
+
+    def _build_placeholder_ground(self) -> pygame.Surface:
+        tile_w = 196
+        tile_h = max(40, min(76, int(self.window_size[1] * 0.09)))
+        surface = pygame.Surface((tile_w, tile_h), pygame.SRCALPHA)
+        pygame.draw.rect(surface, (188, 152, 82), (0, 0, tile_w, tile_h))
+        pygame.draw.rect(surface, (142, 112, 58), (0, tile_h - 12, tile_w, 12))
+        for x in range(0, tile_w, 24):
+            pygame.draw.line(surface, (129, 96, 46), (x, 0), (x + 18, tile_h - 12), 2)
+        pygame.draw.line(surface, (232, 201, 128), (0, 4), (tile_w, 4), 2)
         return surface

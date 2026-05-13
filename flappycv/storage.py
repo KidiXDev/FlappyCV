@@ -12,8 +12,9 @@ from .config import (
 )
 
 SETTINGS_MAGIC = b"FBST"
-SETTINGS_VERSION = 1
-SETTINGS_FORMAT = "<4sBfBBBhH"
+SETTINGS_VERSION = 2
+SETTINGS_FORMAT_V1 = "<4sBfBBBhH"
+SETTINGS_FORMAT_V2 = "<4sBfBBBBhH"
 
 HIGH_SCORE_MAGIC = b"FBHS"
 HIGH_SCORE_VERSION = 1
@@ -30,18 +31,32 @@ class SettingsStore:
 
         try:
             raw = self.path.read_bytes()
-            header_size = struct.calcsize(SETTINGS_FORMAT)
-            if len(raw) < header_size:
+            if len(raw) < struct.calcsize("<4sB"):
                 return GameSettings()
 
-            unpacked = struct.unpack(SETTINGS_FORMAT, raw[:header_size])
-            magic, version, volume, muted, mode, show_landmarks, camera_index, path_len = unpacked
-            if magic != SETTINGS_MAGIC or version != SETTINGS_VERSION:
+            magic, version = struct.unpack("<4sB", raw[:5])
+            if magic != SETTINGS_MAGIC:
+                return GameSettings()
+
+            if version == 1:
+                header_size = struct.calcsize(SETTINGS_FORMAT_V1)
+                if len(raw) < header_size:
+                    return GameSettings()
+                unpacked = struct.unpack(SETTINGS_FORMAT_V1, raw[:header_size])
+                _, _, volume, muted, mode, show_landmarks, camera_index, path_len = unpacked
+                show_fps_counter = False
+            elif version == SETTINGS_VERSION:
+                header_size = struct.calcsize(SETTINGS_FORMAT_V2)
+                if len(raw) < header_size:
+                    return GameSettings()
+                unpacked = struct.unpack(SETTINGS_FORMAT_V2, raw[:header_size])
+                _, _, volume, muted, mode, show_landmarks, show_fps_counter, camera_index, path_len = unpacked
+            else:
                 return GameSettings()
 
             path_start = header_size
             path_end = path_start + path_len
-            if path_end > len(raw):
+            if path_len < 0 or path_end > len(raw):
                 return GameSettings()
 
             video_path = raw[path_start:path_end].decode("utf-8", errors="ignore")
@@ -53,6 +68,7 @@ class SettingsStore:
                 camera_index=int(camera_index),
                 video_path=video_path,
                 show_landmarks=bool(show_landmarks),
+                show_fps_counter=bool(show_fps_counter),
             )
         except Exception:
             return GameSettings()
@@ -62,13 +78,14 @@ class SettingsStore:
         mode = 0 if settings.capture_mode == CAPTURE_CAMERA else 1
         video_path_bytes = settings.video_path.encode("utf-8", errors="ignore")
         payload = struct.pack(
-            SETTINGS_FORMAT,
+            SETTINGS_FORMAT_V2,
             SETTINGS_MAGIC,
             SETTINGS_VERSION,
             max(0.0, min(1.0, settings.master_volume)),
             int(bool(settings.muted)),
             mode,
             int(bool(settings.show_landmarks)),
+            int(bool(settings.show_fps_counter)),
             int(settings.camera_index),
             len(video_path_bytes),
         )
@@ -100,4 +117,3 @@ class HighScoreStore:
         score = max(0, int(score))
         payload = struct.pack(HIGH_SCORE_FORMAT, HIGH_SCORE_MAGIC, HIGH_SCORE_VERSION, score)
         self.path.write_bytes(payload)
-

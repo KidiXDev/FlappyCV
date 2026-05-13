@@ -37,3 +37,4 @@ class GameSettings:
     camera_index: int = 0
     video_path: str = ""
     show_landmarks: bool = False
+    show_fps_counter: bool = False
