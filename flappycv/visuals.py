@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pygame
 
 
@@ -16,17 +18,26 @@ def draw_gradient(surface: pygame.Surface, top_color: tuple[int, int, int], bott
 
 
 def draw_menu_backdrop(surface: pygame.Surface, tick_seconds: float) -> None:
-    draw_gradient(surface, (14, 48, 94), (44, 131, 175))
+    draw_gradient(surface, (12, 42, 86), (38, 118, 168))
     width, height = surface.get_size()
 
-    bubble_colors = [(255, 255, 255, 24), (255, 247, 211, 20), (164, 235, 255, 18)]
-    for index, color in enumerate(bubble_colors):
-        layer = pygame.Surface((width, height), pygame.SRCALPHA)
-        x = int((tick_seconds * (14 + index * 8) * (index + 1)) % (width + 240)) - 120
-        y = int(height * (0.22 + index * 0.28))
-        pygame.draw.circle(layer, color, (x, y), 92 + 28 * index)
-        pygame.draw.circle(layer, color, (x + width // 2, y + 30), 96 + 24 * index)
-        surface.blit(layer, (0, 0))
+    layer = pygame.Surface((width, height), pygame.SRCALPHA)
+    layer.fill((0, 0, 0, 0))
+
+    # Subtle distant orbs with low alpha; avoid large foreground blobs.
+    orb_specs = (
+        (0.18, 0.22, 54, (186, 236, 255, 14), 10.0),
+        (0.55, 0.30, 44, (255, 241, 198, 12), 13.5),
+        (0.82, 0.18, 62, (152, 220, 255, 10), 8.6),
+        (0.34, 0.64, 48, (188, 238, 255, 11), 11.2),
+        (0.74, 0.70, 56, (148, 214, 255, 10), 9.4),
+    )
+    for px, py, radius, color, speed in orb_specs:
+        x = int(px * width + math.sin(tick_seconds * speed) * 20.0)
+        y = int(py * height + math.cos(tick_seconds * (speed * 0.72)) * 12.0)
+        pygame.draw.circle(layer, color, (x, y), radius)
+
+    surface.blit(layer, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
 
 
 def draw_panel(surface: pygame.Surface, rect: pygame.Rect, alpha: int = 170) -> None:
@@ -40,4 +51,3 @@ def bgr_to_pygame_surface(frame) -> pygame.Surface:
     frame = frame[:, :, ::-1]  # BGR -> RGB
     frame = frame.swapaxes(0, 1)
     return pygame.surfarray.make_surface(frame)
-

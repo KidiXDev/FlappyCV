@@ -13,6 +13,7 @@ from ..config import (
     PIPE_GAP,
 )
 from ..entities import PipeField
+from ..particles import ParticleSystem
 from ..scene_base import Scene
 from ..visuals import bgr_to_pygame_surface, draw_gradient, draw_panel
 
@@ -21,7 +22,12 @@ class GameplayScene(Scene):
     def __init__(self, app) -> None:
         super().__init__(app)
         self.window_width, self.window_height = self.app.window_size
-        self.bird_image = self.app.assets.sprites.bird
+        self.bird_base_image = self.app.assets.sprites.bird
+        self.bird_image = self.bird_base_image
+        self.bird_draw_rect = self.bird_base_image.get_rect()
+        self.bird_angle = 0.0
+        self.bird_wobble_phase = 0.0
+        self.bird_vertical_speed = 0.0
         self.pipe_image = self.app.assets.sprites.pipe
         self.ground_image = self.app.assets.sprites.ground
         self.ground_width = self.ground_image.get_width()
@@ -30,7 +36,7 @@ class GameplayScene(Scene):
 
         self.pipe_image_top = pygame.transform.flip(self.pipe_image, False, True)
         self.pipe_field = PipeField(self.pipe_image.get_rect(), (self.window_width, self.play_area_bottom))
-        self.bird_rect = self.bird_image.get_rect()
+        self.bird_rect = self.bird_base_image.get_rect()
         self.bird_center_y = float(self.bird_rect.centery)
         self.smoothed_marker_y: float | None = None
 
@@ -40,9 +46,17 @@ class GameplayScene(Scene):
 
         self.frame_buffer = pygame.Surface(self.app.window_size).convert()
         self.camera_overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
-        self.camera_overlay.fill((11, 23, 47, 88))
+        self.camera_overlay.fill((11, 23, 47, 92))
         self.pause_overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
         self.pause_overlay.fill((6, 14, 27, 120))
+        self.light_overlay = pygame.Surface(self.app.window_size, pygame.SRCALPHA)
+        self.vignette_overlay = self._build_vignette_overlay()
+
+        self.game_particles = ParticleSystem(self.app.window_size, max_particles=1400)
+        self.ambient_particles = ParticleSystem(self.app.window_size, max_particles=260, seed=9142)
+        self.trail_emit_timer = 0.0
+        self.wind_emit_timer = 0.0
+        self.ambient_emit_timer = 0.0
 
         self.score = 0
         self.elapsed_seconds = 0.0
@@ -65,12 +79,16 @@ class GameplayScene(Scene):
         self.wind_direction = 0.0
         self.wind_strength = 0.0
         self.wind_duration = 0.0
+        self.wind_total_duration = 0.0
+        self.wind_elapsed = 0.0
+        self.wind_force = 0.0
+        self.wind_intensity = 0.0
         self.wind_cooldown = 2.5
         self.last_marker_y: float | None = None
         self.marker_velocity = 0.0
+        self.bird_follow_velocity = 0.0
         self.filtered_target_center_y: float | None = None
-        self.jitter_deadzone_px = 4.0
-        self.velocity_noise_cutoff = 0.55
+        self.marker_prediction_seconds = 0.035
         self.rng = random.Random()
         self._reset_round()
 
@@ -105,14 +123,18 @@ class GameplayScene(Scene):
     def update(self, dt: float) -> None:
         if self.is_dying:
             self._update_death_animation(dt)
+            self._update_particles(dt, can_emit=False)
             return
 
         if self.paused:
+            self._update_particles(dt, can_emit=False)
             return
 
         self.elapsed_seconds += dt
-        self._update_capture_and_bird(dt)
+        old_center = self.bird_center_y
+
         self._update_wind(dt)
+        self._update_capture_and_bird(dt)
 
         spawn_interval = self._current_spawn_interval()
         self.spawn_timer += dt
@@ -126,16 +148,22 @@ class GameplayScene(Scene):
         self._update_ground_scroll(dt)
         self._apply_manual_fallback_input(dt)
 
+        self.bird_vertical_speed = (self.bird_center_y - old_center) / max(1e-3, dt)
+        self._update_bird_visuals(dt)
+        self._update_particles(dt, can_emit=True)
+
         gained = self.pipe_field.update_score(self.bird_rect.centerx)
         if gained:
             self.score += gained
             self.app.audio.play_sfx("coin")
+            self._emit_score_spark(gained)
 
         if self._bird_outside_bounds() or self.pipe_field.collides(self.bird_rect):
             self._start_death_sequence()
 
     def draw(self, surface: pygame.Surface) -> None:
         frame_surface = self.frame_buffer
+        frame_surface.fill((0, 0, 0))
 
         if self.last_frame_surface is not None:
             if self.last_frame_surface.get_size() == self.app.window_size:
@@ -145,14 +173,16 @@ class GameplayScene(Scene):
                 frame_surface.blit(camera_surface, (0, 0))
             frame_surface.blit(self.camera_overlay, (0, 0))
         else:
-            draw_gradient(frame_surface, (12, 56, 96), (50, 132, 177))
+            draw_gradient(frame_surface, (10, 48, 92), (44, 122, 176))
 
-        for pair in self.pipe_field.pipes:
-            frame_surface.blit(self.pipe_image_top, pair.top)
-            frame_surface.blit(self.pipe_image, pair.bottom)
-        frame_surface.blit(self.bird_image, self.bird_rect)
+        self._draw_atmosphere(frame_surface)
+        self._draw_pipe_layer(frame_surface)
+        self._draw_bird(frame_surface)
         self._draw_ground(frame_surface)
 
+        self.ambient_particles.draw(frame_surface, additive=True)
+        self.game_particles.draw(frame_surface, additive=True)
+        self._draw_lighting(frame_surface)
         self._draw_hud(frame_surface)
 
         if self.paused:
@@ -164,6 +194,8 @@ class GameplayScene(Scene):
                 text,
                 text.get_rect(center=(self.window_width // 2, self.play_area_bottom - 24)),
             )
+
+        frame_surface.blit(self.vignette_overlay, (0, 0))
 
         if self.is_dying:
             sx, sy = self._death_shake_offset()
@@ -189,6 +221,7 @@ class GameplayScene(Scene):
         surface.blit(high, (panel.left + 16, panel.bottom - high.get_height() - 10))
         if self.wind_direction != 0.0 and self.wind_duration > 0.0:
             label = "Wind >>" if self.wind_direction > 0 else "<< Wind"
+            label = f"{label} {int(self.wind_intensity * 100):02d}%"
             gust = fonts.small.render(label, True, (255, 213, 130))
             surface.blit(gust, (panel.left + 16, panel.bottom + 8))
 
@@ -207,6 +240,7 @@ class GameplayScene(Scene):
         ok, frame, frame_seq = self.app.capture_source.read()
         if not ok or frame is None:
             self.no_face_seconds += dt
+            self.bird_follow_velocity *= max(0.0, 1.0 - dt * 10.0)
             return
 
         is_new_frame = frame_seq != self.last_frame_seq
@@ -216,12 +250,15 @@ class GameplayScene(Scene):
             marker, landmarks = self.app.face_tracker.nose_y(frame)
             if marker is not None:
                 if self.last_marker_y is not None:
-                    self.marker_velocity = (marker - self.last_marker_y) / max(1e-3, dt)
+                    instant_velocity = (marker - self.last_marker_y) / max(1e-3, dt)
+                    self.marker_velocity += (instant_velocity - self.marker_velocity) * min(1.0, dt * 12.0)
                 self.last_marker_y = marker
                 if self.smoothed_marker_y is None:
                     self.smoothed_marker_y = marker
                 else:
-                    marker_blend = min(1.0, dt * 18.0)
+                    # Adaptive low-latency smoothing: calm when stable, responsive when fast.
+                    marker_delta = marker - self.smoothed_marker_y
+                    marker_blend = min(1.0, dt * (20.0 + min(16.0, abs(marker_delta) * 90.0)))
                     self.smoothed_marker_y += (marker - self.smoothed_marker_y) * marker_blend
             self.last_landmarks = landmarks
 
@@ -234,30 +271,36 @@ class GameplayScene(Scene):
 
         if self.smoothed_marker_y is None:
             self.no_face_seconds += dt
+            self.bird_follow_velocity *= max(0.0, 1.0 - dt * 10.0)
             return
 
         self.no_face_seconds = 0.0
-        predicted_marker_y = self.smoothed_marker_y + self.marker_velocity * 0.055
+        predicted_marker_y = self.smoothed_marker_y + self.marker_velocity * self.marker_prediction_seconds
         predicted_marker_y = max(0.0, min(1.0, predicted_marker_y))
         target_center_y = (predicted_marker_y - 0.5) * 1.5 * self.play_area_bottom + self.play_area_bottom / 2.0
         if self.wind_direction != 0.0 and self.wind_duration > 0.0:
-            target_center_y += self.wind_direction * self.wind_strength * dt
+            target_center_y += self.wind_force * dt
 
         if self.filtered_target_center_y is None:
             self.filtered_target_center_y = target_center_y
         else:
-            target_delta = target_center_y - self.filtered_target_center_y
-            if abs(target_delta) > self.jitter_deadzone_px:
-                target_filter_blend = min(1.0, dt * 22.0)
-                self.filtered_target_center_y += target_delta * target_filter_blend
-            target_center_y = self.filtered_target_center_y
+            target_filter_blend = min(1.0, dt * 16.0)
+            self.filtered_target_center_y += (target_center_y - self.filtered_target_center_y) * target_filter_blend
+        target_center_y = self.filtered_target_center_y
 
-        movement_delta = target_center_y - self.bird_center_y
-        if abs(movement_delta) < self.jitter_deadzone_px and abs(self.marker_velocity) < self.velocity_noise_cutoff:
-            movement_delta = 0.0
-
-        blend = min(1.0, dt * 24.0)
-        self.bird_center_y += movement_delta * blend
+        # Critically-damped spring follow with mild feed-forward velocity.
+        spring = 190.0
+        damping = 28.0
+        target_velocity = self.marker_velocity * self.play_area_bottom * 0.72
+        position_error = target_center_y - self.bird_center_y
+        accel = (
+            position_error * spring
+            + (target_velocity - self.bird_follow_velocity) * 9.0
+            - self.bird_follow_velocity * damping
+        )
+        self.bird_follow_velocity += accel * dt
+        self.bird_follow_velocity = max(-980.0, min(980.0, self.bird_follow_velocity))
+        self.bird_center_y += self.bird_follow_velocity * dt
         self._sync_bird_rect_from_float()
 
     def _apply_manual_fallback_input(self, dt: float) -> None:
@@ -266,9 +309,12 @@ class GameplayScene(Scene):
             direction -= 1
         if self.manual_move_down:
             direction += 1
-        if direction == 0:
-            return
-        self.bird_center_y += direction * 420.0 * dt
+        if direction != 0:
+            self.bird_follow_velocity += direction * 1200.0 * dt
+            self.bird_follow_velocity = max(-980.0, min(980.0, self.bird_follow_velocity))
+            self.bird_center_y += direction * 320.0 * dt
+        else:
+            self.bird_follow_velocity *= max(0.0, 1.0 - dt * 6.0)
         self._sync_bird_rect_from_float()
 
     def _start_death_sequence(self) -> None:
@@ -281,8 +327,21 @@ class GameplayScene(Scene):
         self.paused = False
         self.manual_move_up = False
         self.manual_move_down = False
+        self.bird_follow_velocity = 0.0
         self.app.audio.stop_bgm()
         self.death_sfx_channel = self.app.audio.play_sfx("death")
+        self.game_particles.emit(
+            self.bird_rect.centerx,
+            self.bird_rect.centery,
+            28,
+            speed_range=(70.0, 240.0),
+            angle_range=(0.0, math.tau),
+            life_range=(0.35, 0.7),
+            radius_range=(1.8, 3.8),
+            color=(255, 180, 68),
+            alpha_range=(96.0, 170.0),
+            gravity=420.0,
+        )
 
     def _update_death_animation(self, dt: float) -> None:
         self.death_timer += dt
@@ -295,6 +354,9 @@ class GameplayScene(Scene):
                 self.bird_rect.bottom = self.play_area_bottom
                 self.bird_center_y = float(self.bird_rect.centery)
                 self.death_velocity = 0.0
+
+        self.bird_vertical_speed = self.death_velocity
+        self._update_bird_visuals(dt)
 
         if self.death_finished:
             return
@@ -319,20 +381,41 @@ class GameplayScene(Scene):
 
     def _update_wind(self, dt: float) -> None:
         if self.wind_duration > 0.0:
-            self.wind_duration -= dt
+            self.wind_duration = max(0.0, self.wind_duration - dt)
+            self.wind_elapsed += dt
+            progress = 0.0
+            if self.wind_total_duration > 1e-3:
+                progress = min(1.0, self.wind_elapsed / self.wind_total_duration)
+
+            fade_in = min(1.0, progress / 0.22)
+            fade_out = min(1.0, (1.0 - progress) / 0.34)
+            envelope = max(0.0, min(fade_in, fade_out))
+            envelope = envelope * envelope * (3.0 - 2.0 * envelope)
+            self.wind_intensity = envelope
+            self.wind_force = self.wind_direction * self.wind_strength * self.wind_intensity
+
             if self.wind_duration <= 0.0:
                 self.wind_duration = 0.0
+                self.wind_total_duration = 0.0
+                self.wind_elapsed = 0.0
                 self.wind_direction = 0.0
                 self.wind_strength = 0.0
-                self.wind_cooldown = self.rng.uniform(3.0, 6.0)
+                self.wind_force = 0.0
+                self.wind_intensity = 0.0
+                self.wind_cooldown = self.rng.uniform(3.4, 5.8)
             return
 
         self.wind_timer += dt
-        if self.wind_timer >= self.wind_cooldown and self.score >= 4:
+        if self.wind_timer >= self.wind_cooldown and self.score >= 3:
             self.wind_timer = 0.0
             self.wind_direction = self.rng.choice((-1.0, 1.0))
-            self.wind_strength = self.rng.uniform(150.0, 230.0)
-            self.wind_duration = self.rng.uniform(1.1, 1.7)
+            difficulty = self._current_difficulty()
+            self.wind_strength = self.rng.uniform(260.0, 340.0) + difficulty * 170.0
+            self.wind_total_duration = self.rng.uniform(2.6, 4.2) + difficulty * 0.8
+            self.wind_duration = self.wind_total_duration
+            self.wind_elapsed = 0.0
+            self.wind_force = 0.0
+            self.wind_intensity = 0.0
 
     def _current_difficulty(self) -> float:
         score_factor = min(1.0, self.score / 25.0)
@@ -363,6 +446,21 @@ class GameplayScene(Scene):
         else:
             self.pipe_field.spawn(gap=gap)
 
+        if self.pipe_field.pipes:
+            pair = self.pipe_field.pipes[-1]
+            gap_center_y = pair.bottom.top - gap / 2
+            self.game_particles.emit(
+                pair.top.left,
+                gap_center_y,
+                4,
+                speed_range=(16.0, 58.0),
+                angle_range=(math.pi * 0.7, math.pi * 1.3),
+                life_range=(0.28, 0.5),
+                radius_range=(0.9, 2.3),
+                color=(114, 212, 255),
+                alpha_range=(42.0, 88.0),
+            )
+
     def _bird_outside_bounds(self) -> bool:
         return self.bird_rect.top <= 0 or self.bird_rect.bottom >= self.play_area_bottom
 
@@ -379,6 +477,9 @@ class GameplayScene(Scene):
         while x < self.window_width:
             surface.blit(self.ground_image, (x, y))
             x += self.ground_width
+
+        shade = pygame.Rect(0, self.play_area_bottom - 2, self.window_width, 4)
+        pygame.draw.rect(surface, (255, 236, 167, 68), shade)
 
     def _sync_bird_rect_from_float(self, clamp_to_playfield: bool = True) -> None:
         half_h = self.bird_rect.height / 2.0
@@ -403,19 +504,197 @@ class GameplayScene(Scene):
         self.death_finished = False
         self.death_sfx_channel = None
         self.ground_scroll_x = 0.0
+        self.ground_scroll_speed = 210.0
         self.wind_timer = 0.0
         self.wind_direction = 0.0
         self.wind_strength = 0.0
         self.wind_duration = 0.0
+        self.wind_total_duration = 0.0
+        self.wind_elapsed = 0.0
+        self.wind_force = 0.0
+        self.wind_intensity = 0.0
         self.wind_cooldown = self.rng.uniform(2.5, 4.2)
         self.smoothed_marker_y = None
         self.last_marker_y = None
         self.marker_velocity = 0.0
+        self.bird_follow_velocity = 0.0
         self.filtered_target_center_y = None
         self.last_frame_seq = -1
         self.last_landmarks = None
         self.last_frame_surface = None
+        self.bird_wobble_phase = 0.0
+        self.bird_vertical_speed = 0.0
+        self.bird_angle = 0.0
+        self.trail_emit_timer = 0.0
+        self.wind_emit_timer = 0.0
+        self.ambient_emit_timer = 0.0
+        self.game_particles.clear()
+        self.ambient_particles.clear()
         self.pipe_field.reset()
-        self.bird_rect = self.bird_image.get_rect()
+        self.bird_rect = self.bird_base_image.get_rect()
         self.bird_rect.center = (self.window_width // 6, self.window_height // 2)
         self.bird_center_y = float(self.bird_rect.centery)
+        self.bird_image = self.bird_base_image
+        self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
+
+    def _update_bird_visuals(self, dt: float) -> None:
+        self.bird_wobble_phase += dt * 5.4
+        velocity_ratio = max(-1.0, min(1.0, self.bird_vertical_speed / 360.0))
+        wobble = math.sin(self.bird_wobble_phase) * (1.8 + abs(velocity_ratio) * 2.5)
+        wind_lean = self.wind_direction * self.wind_intensity * 4.2 if self.wind_duration > 0.0 else 0.0
+        target_angle = velocity_ratio * 18.0 + wind_lean
+        self.bird_angle += (target_angle - self.bird_angle) * min(1.0, dt * 9.0)
+
+        rotated = pygame.transform.rotozoom(self.bird_base_image, -self.bird_angle + wobble, 1.0)
+        self.bird_image = rotated
+        self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
+
+    def _draw_bird(self, surface: pygame.Surface) -> None:
+        surface.blit(self.bird_image, self.bird_draw_rect)
+
+    def _draw_pipe_layer(self, surface: pygame.Surface) -> None:
+        self.light_overlay.fill((0, 0, 0, 0))
+        for pair in self.pipe_field.pipes:
+            shadow_top = pair.top.move(5, 4)
+            shadow_bottom = pair.bottom.move(5, 4)
+            pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_top, border_radius=5)
+            pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_bottom, border_radius=5)
+
+            surface.blit(self.pipe_image_top, pair.top)
+            surface.blit(self.pipe_image, pair.bottom)
+
+            glow_x = pair.top.centerx
+            gap_center = (pair.top.bottom + pair.bottom.top) // 2
+            pygame.draw.circle(self.light_overlay, (84, 214, 255, 10), (glow_x, gap_center), 42)
+
+        surface.blit(self.light_overlay, (0, 0))
+
+    def _draw_atmosphere(self, surface: pygame.Surface) -> None:
+        layer = self.light_overlay
+        layer.fill((0, 0, 0, 0))
+        top_band_h = max(48, self.play_area_bottom // 8)
+        top_band = pygame.Rect(0, 0, self.window_width, top_band_h)
+        pygame.draw.rect(layer, (88, 178, 228, 14), top_band)
+        surface.blit(layer, (0, 0))
+
+    def _draw_lighting(self, surface: pygame.Surface) -> None:
+        layer = self.light_overlay
+        layer.fill((0, 0, 0, 0))
+
+        if self.wind_duration > 0.0 and self.wind_intensity > 0.01:
+            stripe_count = 3 + int(round(self.wind_intensity * 2.0))
+            alpha = int(8 + self.wind_intensity * 24)
+            length = int(self.window_width * (0.14 + self.wind_intensity * 0.10))
+            for idx in range(stripe_count):
+                wave = math.sin(self.elapsed_seconds * 11.0 + idx * 0.75)
+                y = int(self.play_area_bottom * (0.18 + idx * 0.15) + wave * 16.0)
+                offset = int((self.elapsed_seconds * (250 + idx * 22)) % (self.window_width + length))
+                if self.wind_direction > 0.0:
+                    x = offset - length
+                else:
+                    x = self.window_width - offset
+                rect = pygame.Rect(x, y, length, 3)
+                pygame.draw.rect(layer, (117, 208, 255, alpha), rect, border_radius=2)
+
+        surface.blit(layer, (0, 0), special_flags=pygame.BLEND_RGBA_ADD)
+
+    def _update_particles(self, dt: float, can_emit: bool) -> None:
+        self.game_particles.update(dt)
+        self.ambient_particles.update(dt)
+
+        if not can_emit:
+            return
+
+        self.ambient_emit_timer += dt
+        while self.ambient_emit_timer >= 0.18:
+            self.ambient_emit_timer -= 0.18
+            self.ambient_particles.emit(
+                self.rng.uniform(0.0, float(self.window_width)),
+                self.rng.uniform(0.0, float(self.play_area_bottom)),
+                1,
+                speed_range=(5.0, 14.0),
+                angle_range=(math.pi * 1.1, math.pi * 1.9),
+                life_range=(1.4, 3.0),
+                radius_range=(0.8, 1.8),
+                color=(136, 215, 252),
+                alpha_range=(14.0, 36.0),
+            )
+
+        self.trail_emit_timer += dt
+        speed_factor = min(1.8, abs(self.bird_vertical_speed) / 170.0)
+        trail_interval = max(0.026, 0.050 - speed_factor * 0.01)
+        while self.trail_emit_timer >= trail_interval:
+            self.trail_emit_timer -= trail_interval
+            self.game_particles.emit(
+                self.bird_rect.left + 4,
+                self.bird_rect.centery + self.rng.uniform(-3.0, 3.0),
+                1,
+                speed_range=(35.0, 88.0 + abs(self.bird_vertical_speed) * 0.16),
+                angle_range=(math.pi * 0.82, math.pi * 1.22),
+                life_range=(0.16, 0.28),
+                radius_range=(1.0, 2.1),
+                color=(255, 216, 112),
+                alpha_range=(74.0, 130.0),
+                gravity=-40.0,
+            )
+
+        if self.wind_duration > 0.0 and self.wind_intensity > 0.01:
+            self.wind_emit_timer += dt
+            interval = max(0.02, 0.08 - self.wind_intensity * 0.05)
+            while self.wind_emit_timer >= interval:
+                self.wind_emit_timer -= interval
+                y = self.rng.uniform(0.0, float(self.play_area_bottom))
+                x = self.rng.uniform(0.0, float(self.window_width))
+                if self.wind_direction > 0.0:
+                    angle_min, angle_max = math.pi * 0.36, math.pi * 0.64
+                else:
+                    angle_min, angle_max = math.pi * 1.36, math.pi * 1.64
+                self.game_particles.emit(
+                    x,
+                    y,
+                    1,
+                    speed_range=(
+                        70.0 + 110.0 * self.wind_intensity,
+                        120.0 + 220.0 * self.wind_intensity,
+                    ),
+                    angle_range=(angle_min, angle_max),
+                    life_range=(0.12, 0.22),
+                    radius_range=(0.8, 1.3),
+                    color=(156, 226, 255),
+                    alpha_range=(
+                        20.0 + 44.0 * self.wind_intensity,
+                        36.0 + 86.0 * self.wind_intensity,
+                    ),
+                )
+
+    def _emit_score_spark(self, gained: int) -> None:
+        total = max(8, gained * 10)
+        self.game_particles.emit(
+            self.bird_rect.centerx + self.rng.uniform(-8.0, 8.0),
+            self.bird_rect.centery + self.rng.uniform(-10.0, 10.0),
+            total,
+            speed_range=(80.0, 180.0),
+            angle_range=(0.0, math.tau),
+            life_range=(0.24, 0.46),
+            radius_range=(1.2, 2.9),
+            color=(255, 211, 92),
+            alpha_range=(84.0, 148.0),
+            gravity=260.0,
+        )
+
+    def _build_vignette_overlay(self) -> pygame.Surface:
+        layer = pygame.Surface((self.window_width, self.window_height), pygame.SRCALPHA)
+        edge = max(40, self.window_width // 10)
+        for x in range(edge):
+            t = x / max(1, edge - 1)
+            alpha = int((1.0 - t) ** 1.7 * 42)
+            pygame.draw.line(layer, (4, 10, 22, alpha), (x, 0), (x, self.window_height))
+            pygame.draw.line(layer, (4, 10, 22, alpha), (self.window_width - 1 - x, 0), (self.window_width - 1 - x, self.window_height))
+
+        top_edge = max(28, self.window_height // 12)
+        for y in range(top_edge):
+            t = y / max(1, top_edge - 1)
+            alpha = int((1.0 - t) ** 1.5 * 30)
+            pygame.draw.line(layer, (4, 10, 20, alpha), (0, y), (self.window_width, y))
+
+        return layer

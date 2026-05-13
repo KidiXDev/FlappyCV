@@ -165,6 +165,11 @@ class OptionsScene(Scene):
         hint_y = min(self.video_selector.rect.bottom + 10, self.back_button.rect.top - hint_text.get_height() - 10)
         surface.blit(hint_text, (self.panel.left + 42, hint_y))
 
+        renderer_label = "OpenGL GPU active" if self.app.opengl_enabled else "Software renderer active"
+        renderer_color = (164, 230, 184) if self.app.opengl_enabled else (255, 204, 150)
+        renderer_text = fonts.small.render(renderer_label, True, renderer_color)
+        surface.blit(renderer_text, (self.panel.left + 42, hint_y + hint_text.get_height() + 8))
+
         self.back_button.draw(surface)
         self.refresh_button.draw(surface)
 

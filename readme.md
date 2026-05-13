@@ -9,6 +9,9 @@ A modular Flappy Bird game controlled by face tracking (MediaPipe + OpenCV), now
 - BGM and SFX with global volume slider + mute toggle
 - Camera or video capture source selection
 - Device rescan and automatic fallback if a source is unavailable
+- GPU presentation path using OpenGL with shader-based post-processing
+- Automatic software fallback when OpenGL context/shaders are unavailable
+- Enhanced visual FX: particle trails, wind streaks, score sparks, and glow layers
 - Persistent high score in binary format (`flappycv/data/highscore.dat`)
 - Persistent settings in binary format (`flappycv/data/settings.dat`)
 - Optional face mesh overlay during gameplay
@@ -23,6 +26,8 @@ flappycv/
   config.py          # Constants + settings dataclass
   entities.py        # Bird/pipe gameplay entities
   game.py            # Main app + scene switching
+  opengl_renderer.py # OpenGL presenter + post-process shader
+  particles.py       # Lightweight particle systems
   scene_base.py      # Base scene interface
   storage.py         # Binary persistence (settings + high score)
   tracker.py         # MediaPipe face tracking wrapper
@@ -70,6 +75,7 @@ If you want to use a video file instead of a webcam:
 ## Dependencies
 
 - `pygame`
+- `PyOpenGL`
 - `opencv-python`
 - `opencv-contrib-python`
 - `mediapipe`

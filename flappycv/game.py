@@ -22,6 +22,7 @@ from .scenes.gameplay import GameplayScene
 from .scenes.loading import LoadingScene
 from .scenes.main_menu import MainMenuScene
 from .scenes.options_menu import OptionsScene
+from .opengl_renderer import OpenGLRenderer, OpenGLRendererError
 from .storage import HighScoreStore, SettingsStore
 from .tracker import FaceTracker
 
@@ -44,7 +45,11 @@ class FlappyCVApp:
         detected_size = self._initial_window_size()
         self.window_size = self._sanitize_window_size(detected_size)
 
-        self.screen = pygame.display.set_mode(self.window_size)
+        self.opengl_renderer: OpenGLRenderer | None = None
+        self.opengl_enabled = False
+        self.opengl_init_error: str = ""
+        self.screen = self._init_display(self.window_size)
+        self.frame_surface = pygame.Surface(self.window_size).convert()
         self.clock = pygame.time.Clock()
         self.running = True
         self.current_fps = float(FPS)
@@ -82,9 +87,9 @@ class FlappyCVApp:
                 break
             if self.current_scene is not None:
                 self.current_scene.update(dt)
-                self.current_scene.draw(self.screen)
-            self._draw_debug_overlay()
-            pygame.display.flip()
+                self.current_scene.draw(self.frame_surface)
+            self._draw_debug_overlay(self.frame_surface)
+            self._present_frame(dt)
 
         self.shutdown()
 
@@ -118,6 +123,9 @@ class FlappyCVApp:
     def shutdown(self) -> None:
         self.capture_source.close()
         self.face_tracker.close()
+        if self.opengl_renderer is not None:
+            self.opengl_renderer.shutdown()
+            self.opengl_renderer = None
         pygame.quit()
 
     def ensure_capture_ready(self) -> bool:
@@ -172,16 +180,22 @@ class FlappyCVApp:
                 return video_size
         return DEFAULT_WINDOW_SIZE
 
-    def _draw_debug_overlay(self) -> None:
+    def _draw_debug_overlay(self, surface: pygame.Surface) -> None:
         if not self.settings.show_fps_counter:
             return
+        renderer_label = "OpenGL" if self.opengl_enabled else "Software"
         text = self.assets.fonts.small.render(f"FPS: {self.current_fps:.1f}", True, (232, 249, 255))
+        mode = self.assets.fonts.small.render(f"Renderer: {renderer_label}", True, (167, 219, 255))
         rect = text.get_rect(topright=(self.window_size[0] - 18, 16))
-        panel = pygame.Surface((rect.width + 16, rect.height + 10), pygame.SRCALPHA)
+        panel_width = max(rect.width, mode.get_width()) + 16
+        panel_height = text.get_height() + mode.get_height() + 14
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
         pygame.draw.rect(panel, (9, 24, 46, 176), panel.get_rect(), border_radius=8)
         pygame.draw.rect(panel, (128, 202, 255, 132), panel.get_rect(), 1, border_radius=8)
-        self.screen.blit(panel, (rect.left - 8, rect.top - 5))
-        self.screen.blit(text, rect)
+        panel_pos = (self.window_size[0] - panel_width - 10, 10)
+        surface.blit(panel, panel_pos)
+        surface.blit(text, (panel_pos[0] + 8, panel_pos[1] + 4))
+        surface.blit(mode, (panel_pos[0] + 8, panel_pos[1] + text.get_height() + 6))
 
     @staticmethod
     def _sanitize_window_size(size: tuple[int, int]) -> tuple[int, int]:
@@ -201,3 +215,32 @@ class FlappyCVApp:
         height /= scale_down
 
         return int(round(width)), int(round(height))
+
+    def _init_display(self, window_size: tuple[int, int]) -> pygame.Surface:
+        width, height = window_size
+        pygame.display.gl_set_attribute(pygame.GL_DOUBLEBUFFER, 1)
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 1)
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 4)
+        try:
+            gl_screen = pygame.display.set_mode(
+                (width, height),
+                pygame.OPENGL | pygame.DOUBLEBUF,
+                vsync=1,
+            )
+            self.opengl_renderer = OpenGLRenderer((width, height))
+            self.opengl_enabled = True
+            self.opengl_init_error = ""
+            return gl_screen
+        except (pygame.error, OpenGLRendererError) as error:
+            self.opengl_renderer = None
+            self.opengl_enabled = False
+            self.opengl_init_error = str(error)
+            return pygame.display.set_mode((width, height))
+
+    def _present_frame(self, dt: float) -> None:
+        if self.opengl_enabled and self.opengl_renderer is not None:
+            self.opengl_renderer.present(self.frame_surface, dt)
+            pygame.display.flip()
+            return
+        self.screen.blit(self.frame_surface, (0, 0))
+        pygame.display.flip()
