@@ -35,7 +35,7 @@ class OptionsScene(Scene):
         control_w = row_right - self.value_x
         self.row_h = 42
         self.first_row_y = self.panel.top + 108
-        rows_count = 8
+        rows_count = 9
         bottom_safe_y = self.panel.bottom - 164
         available_rows_h = max(320, bottom_safe_y - self.first_row_y)
         self.row_gap = max(42, min(52, available_rows_h // rows_count))
@@ -104,6 +104,11 @@ class OptionsScene(Scene):
             selected_index=diff_to_index.get(self.local_settings.difficulty, 1),
             callback=self._on_difficulty_changed,
         )
+        self.debug_toggle = Toggle(
+            pygame.Rect(self.value_x, self.first_row_y + self.row_gap * 8, 96, 42),
+            value=self.local_settings.debug_mode,
+            callback=self._on_debug_mode_changed,
+        )
 
         button_y = self.panel.bottom - 92
         self.back_button = Button(
@@ -137,6 +142,7 @@ class OptionsScene(Scene):
         self.camera_selector.handle_event(event)
         self.video_selector.handle_event(event)
         self.difficulty_selector.handle_event(event)
+        self.debug_toggle.handle_event(event)
         self.back_button.handle_event(event)
         self.refresh_button.handle_event(event)
 
@@ -150,6 +156,7 @@ class OptionsScene(Scene):
         self.camera_selector.update(dt)
         self.video_selector.update(dt)
         self.difficulty_selector.update(dt)
+        self.debug_toggle.update(dt)
         self.back_button.update(dt)
         self.refresh_button.update(dt)
 
@@ -171,6 +178,7 @@ class OptionsScene(Scene):
             "Camera Device",
             "Video Capture",
             "Boss Difficulty",
+            "Debug Mode",
         ]
         for index, label in enumerate(labels):
             text = fonts.body.render(label, True, label_color)
@@ -193,9 +201,10 @@ class OptionsScene(Scene):
             self.video_selector.draw(surface, fonts.body)
             hint = "Drop video files in assets/videos to select here."
         self.difficulty_selector.draw(surface, fonts.body)
+        self.debug_toggle.draw(surface)
 
         hint_text = fonts.small.render(hint, True, (186, 222, 247))
-        hint_y = min(self.difficulty_selector.rect.bottom + 10, self.back_button.rect.top - hint_text.get_height() - 10)
+        hint_y = min(self.debug_toggle.rect.bottom + 10, self.back_button.rect.top - hint_text.get_height() - 10)
         surface.blit(hint_text, (self.panel.left + 42, hint_y))
 
         renderer_label = "OpenGL GPU active" if self.app.opengl_enabled else "Software renderer active"
@@ -227,6 +236,7 @@ class OptionsScene(Scene):
         self.landmarks_toggle.value = self.local_settings.show_landmarks
         self.fps_toggle.value = self.local_settings.show_fps_counter
         self.capture_mode_selector.selected_index = 0 if self.local_settings.capture_mode == CAPTURE_CAMERA else 1
+        self.debug_toggle.value = self.local_settings.debug_mode
         difficulty_to_index = {
             DIFFICULTY_EASY: 0,
             DIFFICULTY_NORMAL: 1,
@@ -286,6 +296,9 @@ class OptionsScene(Scene):
             DIFFICULTY_LUNATIC,
         ]
         self.local_settings.difficulty = values[index]
+
+    def _on_debug_mode_changed(self, value: bool) -> None:
+        self.local_settings.debug_mode = value
 
     @staticmethod
     def _trim_video_label(path: str) -> str:

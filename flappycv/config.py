@@ -55,3 +55,4 @@ class GameSettings:
     show_landmarks: bool = False
     show_fps_counter: bool = False
     difficulty: str = DIFFICULTY_NORMAL
+    debug_mode: bool = False

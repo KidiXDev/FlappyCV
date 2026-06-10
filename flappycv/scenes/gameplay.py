@@ -133,6 +133,8 @@ class GameplayScene(Scene):
                 self.manual_move_up = True
             elif event.key == pygame.K_DOWN:
                 self.manual_move_down = True
+            elif event.key == pygame.K_s and self.app.settings.debug_mode:
+                self._handle_debug_shortcut()
         elif event.type == pygame.KEYUP:
             if event.key == pygame.K_ESCAPE:
                 self.app.change_scene("main_menu")
@@ -637,9 +639,17 @@ class GameplayScene(Scene):
         collision_rect = self._bird_collision_rect()
         return (
             self._bird_outside_bounds(collision_rect)
-            or self.pipe_field.collides(collision_rect)
+            or self._pipe_collides(collision_rect)
             or self.bullet_hell.collides(collision_rect)
         )
+
+    def _pipe_collides(self, rect: pygame.Rect) -> bool:
+        if not self._boss_battle_active():
+            return self.pipe_field.collides(rect)
+        for pair in self.pipe_field.pipes:
+            if rect.colliderect(pair.top):
+                return True
+        return False
 
     def _handle_boss_hit(self) -> None:
         hit_center = self.bird_rect.center
@@ -774,6 +784,7 @@ class GameplayScene(Scene):
         self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
 
     def _trigger_boss_battle(self) -> None:
+        self.boss_battle_cleared = False
         self.bullet_hell.trigger(self.app.settings.difficulty)
         self.boss_lives = self.boss_max_lives
         self.boss_respawn_timer = 0.0
@@ -785,6 +796,14 @@ class GameplayScene(Scene):
         if not self.boss_music_switched:
             self.app.audio.play_bgm("boss", fade_ms=900)
             self.boss_music_switched = True
+
+    def _handle_debug_shortcut(self) -> None:
+        if not self._boss_battle_active():
+            self._trigger_boss_battle()
+            return
+        self.bullet_hell.debug_advance_phase()
+        if self.bullet_hell.is_defeated and not self.boss_battle_cleared:
+            self._handle_boss_defeated()
 
     def _handle_boss_defeated(self) -> None:
         self.boss_battle_cleared = True
@@ -799,29 +818,29 @@ class GameplayScene(Scene):
             return {
                 "spawn_add": 0.86,
                 "speed_scale": 0.52,
-                "gap_bonus": 184,
-                "gap_min": 340,
+                "gap_bonus": 262,
+                "gap_min": 408,
             }
         if level == DIFFICULTY_HARD:
             return {
                 "spawn_add": 0.56,
                 "speed_scale": 0.66,
-                "gap_bonus": 128,
-                "gap_min": 292,
+                "gap_bonus": 208,
+                "gap_min": 356,
             }
         if level == DIFFICULTY_LUNATIC:
             return {
                 "spawn_add": 0.44,
                 "speed_scale": 0.74,
-                "gap_bonus": 96,
-                "gap_min": 256,
+                "gap_bonus": 172,
+                "gap_min": 324,
             }
         # normal
         return {
             "spawn_add": 0.70,
             "speed_scale": 0.60,
-            "gap_bonus": 160,
-            "gap_min": 320,
+            "gap_bonus": 236,
+            "gap_min": 384,
         }
 
     def _update_bird_visuals(self, dt: float) -> None:
@@ -846,14 +865,16 @@ class GameplayScene(Scene):
 
     def _draw_pipe_layer(self, surface: pygame.Surface) -> None:
         self.light_overlay.fill((0, 0, 0, 0))
+        boss_top_only = self._boss_battle_active()
         for pair in self.pipe_field.pipes:
             shadow_top = pair.top.move(5, 4)
-            shadow_bottom = pair.bottom.move(5, 4)
             pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_top, border_radius=5)
-            pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_bottom, border_radius=5)
 
             surface.blit(self.pipe_image_top, pair.top)
-            surface.blit(self.pipe_image, pair.bottom)
+            if not boss_top_only:
+                shadow_bottom = pair.bottom.move(5, 4)
+                pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_bottom, border_radius=5)
+                surface.blit(self.pipe_image, pair.bottom)
 
             glow_x = pair.top.centerx
             gap_center = (pair.top.bottom + pair.bottom.top) // 2

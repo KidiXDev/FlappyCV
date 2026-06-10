@@ -163,6 +163,7 @@ class FlappyCVApp:
         self.settings.master_volume = max(0.0, min(1.0, self.settings.master_volume))
         self.settings.camera_index = max(0, int(self.settings.camera_index))
         self.settings.show_fps_counter = bool(self.settings.show_fps_counter)
+        self.settings.debug_mode = bool(self.settings.debug_mode)
         if self.settings.difficulty not in DIFFICULTY_LEVELS:
             self.settings.difficulty = DIFFICULTY_LEVELS[1]
 
