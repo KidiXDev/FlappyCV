@@ -335,9 +335,11 @@ class GameplayScene(Scene):
         surface.blit(desc, desc.get_rect(center=(panel.centerx, panel.centery + 24)))
 
     def _update_capture_and_bird(self, dt: float) -> None:
+        # Step 1: Read the camera or video frame.
         ok, frame, frame_seq = self.app.capture_source.read()
         if not ok or frame is None:
             self.no_face_seconds += dt
+            # Decelerate follow velocity if video source fails or webcam isn't sending frames.
             self.bird_follow_velocity *= max(0.0, 1.0 - dt * 10.0)
             return
 
@@ -345,25 +347,32 @@ class GameplayScene(Scene):
         if is_new_frame:
             self.last_frame_seq = frame_seq
 
+            # Step 2: Track face nose landmark Y position (normalized 0.0 to 1.0).
             marker, landmarks = self.app.face_tracker.nose_y(frame)
             if marker is not None:
+                # Calculate instant velocity of nose movement to use for prediction.
                 if self.last_marker_y is not None:
                     instant_velocity = (marker - self.last_marker_y) / max(1e-3, dt)
                     self.marker_velocity += (instant_velocity - self.marker_velocity) * min(1.0, dt * 12.0)
                 self.last_marker_y = marker
+                
+                # Step 3: Adaptive low-latency smoothing.
+                # It blends faster during fast movement to remain responsive,
+                # and blends slower during calm/stable states to prevent jittering.
                 if self.smoothed_marker_y is None:
                     self.smoothed_marker_y = marker
                 else:
-                    # Adaptive low-latency smoothing: calm when stable, responsive when fast.
                     marker_delta = marker - self.smoothed_marker_y
                     marker_blend = min(1.0, dt * (20.0 + min(16.0, abs(marker_delta) * 90.0)))
                     self.smoothed_marker_y += (marker - self.smoothed_marker_y) * marker_blend
             self.last_landmarks = landmarks
 
+            # Draw optional face mesh visual overlay onto camera frame.
             display_frame = frame.copy() if self.app.settings.show_landmarks and self.last_landmarks is not None else frame
             if self.app.settings.show_landmarks and self.last_landmarks is not None:
                 self.app.face_tracker.draw_landmarks(display_frame, self.last_landmarks)
 
+            # Flip camera frame horizontally to act like a mirror for natural player coordination.
             display_frame = cv.flip(display_frame, 1)
             self.last_frame_surface = bgr_to_pygame_surface(display_frame)
 
@@ -373,9 +382,17 @@ class GameplayScene(Scene):
             return
 
         self.no_face_seconds = 0.0
+
+        # Step 4: Latency Compensation (Predictive Tracking).
+        # We project the position 35ms into the future based on velocity to counter webcam latency.
         predicted_marker_y = self.smoothed_marker_y + self.marker_velocity * self.marker_prediction_seconds
         predicted_marker_y = max(0.0, min(1.0, predicted_marker_y))
+        
+        # Step 5: Screen Coordinate Mapping.
+        # Maps the normalized Y range (0.0 top, 1.0 bottom) to actual screen play area height.
         target_center_y = (predicted_marker_y - 0.5) * 1.5 * self.play_area_bottom + self.play_area_bottom / 2.0
+        
+        # Secondary low-pass filter on the mapped target coordinate.
         if self.filtered_target_center_y is None:
             self.filtered_target_center_y = target_center_y
         else:
@@ -383,7 +400,9 @@ class GameplayScene(Scene):
             self.filtered_target_center_y += (target_center_y - self.filtered_target_center_y) * target_filter_blend
         target_center_y = self.filtered_target_center_y
 
-        # Critically-damped spring follow with mild feed-forward velocity.
+        # Step 6: Critically-damped spring-mass-damper physics model.
+        # Instead of snapping the bird instantly, we calculate an acceleration pulling the bird 
+        # towards the target position. This acts as a physical filter for extremely smooth, organic flight.
         spring = 190.0
         damping = 28.0
         target_velocity = self.marker_velocity * self.play_area_bottom * 0.72
