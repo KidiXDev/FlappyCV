@@ -199,7 +199,8 @@ class GameplayScene(Scene):
             self._handle_boss_defeated()
 
         if (
-            self.score >= self.bullet_hell.trigger_score
+            not self.app.settings.disable_boss_battle
+            and self.score >= self.bullet_hell.trigger_score
             and not self.bullet_hell.is_active
             and not self.boss_battle_cleared
             and not self.bullet_hell.is_defeated
@@ -798,6 +799,8 @@ class GameplayScene(Scene):
             self.boss_music_switched = True
 
     def _handle_debug_shortcut(self) -> None:
+        if self.app.settings.disable_boss_battle:
+            return
         if not self._boss_battle_active():
             self._trigger_boss_battle()
             return
