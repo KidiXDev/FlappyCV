@@ -10,6 +10,7 @@ from .capture import CaptureSource, discover_camera_indices, discover_video_file
 from .config import (
     CAPTURE_CAMERA,
     CAPTURE_VIDEO,
+    DIFFICULTY_LEVELS,
     FPS,
     VIDEOS_DIR,
     DEFAULT_WINDOW_SIZE,
@@ -53,6 +54,7 @@ class FlappyCVApp:
         self.clock = pygame.time.Clock()
         self.running = True
         self.current_fps = float(FPS)
+        self.cheat_noclip = False
 
         self.assets = AssetBank(self.window_size)
         self.audio = AudioManager()
@@ -85,6 +87,7 @@ class FlappyCVApp:
 
             if not self.running:
                 break
+            self.audio.update()
             if self.current_scene is not None:
                 self.current_scene.update(dt)
                 self.current_scene.draw(self.frame_surface)
@@ -160,6 +163,10 @@ class FlappyCVApp:
         self.settings.master_volume = max(0.0, min(1.0, self.settings.master_volume))
         self.settings.camera_index = max(0, int(self.settings.camera_index))
         self.settings.show_fps_counter = bool(self.settings.show_fps_counter)
+        self.settings.disable_boss_battle = bool(self.settings.disable_boss_battle)
+        self.settings.debug_mode = bool(self.settings.debug_mode)
+        if self.settings.difficulty not in DIFFICULTY_LEVELS:
+            self.settings.difficulty = DIFFICULTY_LEVELS[1]
 
         if self.settings.camera_index not in self.available_cameras:
             self.settings.camera_index = self.available_cameras[0]

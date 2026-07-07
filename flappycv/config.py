@@ -5,6 +5,16 @@ from pathlib import Path
 
 CAPTURE_CAMERA = "camera"
 CAPTURE_VIDEO = "video"
+DIFFICULTY_EASY = "easy"
+DIFFICULTY_NORMAL = "normal"
+DIFFICULTY_HARD = "hard"
+DIFFICULTY_LUNATIC = "lunatic"
+DIFFICULTY_LEVELS = (
+    DIFFICULTY_EASY,
+    DIFFICULTY_NORMAL,
+    DIFFICULTY_HARD,
+    DIFFICULTY_LUNATIC,
+)
 
 FPS = 60
 DEFAULT_WINDOW_SIZE = (1280, 720)
@@ -19,12 +29,18 @@ MIN_PIPE_SPAWN_SECONDS = 0.72
 PIPE_SPAWN_REDUCTION_PER_STAGE = 0.08
 STAGE_ADVANCE_SECONDS = 10.0
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+import sys
+
+if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+    PROJECT_ROOT = Path(sys._MEIPASS)
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 ASSETS_DIR = PROJECT_ROOT / "assets"
 SPRITES_DIR = ASSETS_DIR / "sprites"
 AUDIO_DIR = ASSETS_DIR / "audio"
 VIDEOS_DIR = ASSETS_DIR / "videos"
-DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR = PROJECT_ROOT / "flappycv" / "data"
 SETTINGS_FILE = DATA_DIR / "settings.dat"
 HIGH_SCORE_FILE = DATA_DIR / "highscore.dat"
 
@@ -38,3 +54,6 @@ class GameSettings:
     video_path: str = ""
     show_landmarks: bool = False
     show_fps_counter: bool = False
+    difficulty: str = DIFFICULTY_NORMAL
+    disable_boss_battle: bool = False
+    debug_mode: bool = False

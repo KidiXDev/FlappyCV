@@ -6,9 +6,13 @@ import random
 import cv2 as cv
 import pygame
 
+from ..bullethell import BulletHellSystem
 from ..config import (
     BASE_PIPE_SPAWN_SECONDS,
     BASE_PIPE_SPEED,
+    DIFFICULTY_EASY,
+    DIFFICULTY_HARD,
+    DIFFICULTY_LUNATIC,
     MIN_PIPE_SPAWN_SECONDS,
     PIPE_GAP,
 )
@@ -93,11 +97,28 @@ class GameplayScene(Scene):
         self.filtered_target_center_y: float | None = None
         self.marker_prediction_seconds = 0.035
         self.rng = random.Random()
+        self.bullet_hell = BulletHellSystem(
+            self.app.window_size,
+            self.play_area_bottom,
+            self.app.assets.sprites.character,
+            self.app.assets.sprites.bullet_frames,
+            rng=self.rng,
+            max_bullets=236,
+        )
+        self.boss_music_switched = False
+        self.boss_pipe_spawn_pause = 0.0
+        self.boss_battle_cleared = False
+        self.boss_max_lives = 5
+        self.boss_lives = self.boss_max_lives
+        self.boss_respawn_invuln_seconds = 3.0
+        self.boss_respawn_timer = 0.0
+        self.boss_respawn_blink_seconds = 0.12
+        self.boss_hitbox_scale = 0.56
         self._reset_round()
 
     def on_enter(self, **kwargs) -> None:
         self._reset_round()
-        self.app.audio.play_bgm()
+        self.app.audio.play_bgm("default", fade_ms=260)
         self.app.ensure_capture_ready()
 
     def on_exit(self) -> None:
@@ -112,6 +133,8 @@ class GameplayScene(Scene):
                 self.manual_move_up = True
             elif event.key == pygame.K_DOWN:
                 self.manual_move_down = True
+            elif event.key == pygame.K_s and self.app.settings.debug_mode:
+                self._handle_debug_shortcut()
         elif event.type == pygame.KEYUP:
             if event.key == pygame.K_ESCAPE:
                 self.app.change_scene("main_menu")
@@ -134,7 +157,11 @@ class GameplayScene(Scene):
             return
 
         self.elapsed_seconds += dt
+        if self.boss_respawn_timer > 0.0:
+            self.boss_respawn_timer = max(0.0, self.boss_respawn_timer - dt)
         old_center = self.bird_center_y
+        if self.boss_pipe_spawn_pause > 0.0:
+            self.boss_pipe_spawn_pause = max(0.0, self.boss_pipe_spawn_pause - dt)
 
         self._update_wind(dt)
         self._update_capture_and_bird(dt)
@@ -142,9 +169,13 @@ class GameplayScene(Scene):
 
         spawn_interval = self._current_spawn_interval()
         self.spawn_timer += dt
-        while self.spawn_timer >= spawn_interval:
-            self.spawn_timer -= spawn_interval
-            self._spawn_pipe_variant()
+        if self.boss_pipe_spawn_pause <= 0.0:
+            while self.spawn_timer >= spawn_interval:
+                self.spawn_timer -= spawn_interval
+                self._spawn_pipe_variant()
+        else:
+            # Prevent burst-spawn when pause ends.
+            self.spawn_timer = min(self.spawn_timer, spawn_interval * 0.5)
 
         speed = self._current_pipe_speed()
         self.pipe_field.update(speed, dt, self.elapsed_seconds)
@@ -161,9 +192,29 @@ class GameplayScene(Scene):
             self.score += gained
             self.app.audio.play_sfx("coin")
             self._emit_score_spark(gained)
+            if self.bullet_hell.is_active:
+                self.bullet_hell.apply_pipe_damage(gained, self.bird_rect.center)
 
-        if self._bird_outside_bounds() or self.pipe_field.collides(self.bird_rect):
-            self._start_death_sequence()
+        if self.bullet_hell.is_defeated and not self.boss_battle_cleared:
+            self._handle_boss_defeated()
+
+        if (
+            not self.app.settings.disable_boss_battle
+            and self.score >= self.bullet_hell.trigger_score
+            and not self.bullet_hell.is_active
+            and not self.boss_battle_cleared
+            and not self.bullet_hell.is_defeated
+        ):
+            self._trigger_boss_battle()
+        self.bullet_hell.update(dt, self.bird_rect, self.score, self.app.settings.difficulty)
+        if self.bullet_hell.is_defeated and not self.boss_battle_cleared:
+            self._handle_boss_defeated()
+
+        if not self.app.cheat_noclip and self._bird_hit_hazard():
+            if self._boss_battle_active():
+                self._handle_boss_hit()
+            else:
+                self._start_death_sequence()
 
     def draw(self, surface: pygame.Surface) -> None:
         frame_surface = self.frame_buffer
@@ -181,6 +232,7 @@ class GameplayScene(Scene):
 
         self._draw_atmosphere(frame_surface)
         self._draw_pipe_layer(frame_surface)
+        self.bullet_hell.draw(frame_surface)
         self._draw_bird(frame_surface)
         self._draw_ground(frame_surface)
 
@@ -209,25 +261,67 @@ class GameplayScene(Scene):
             surface.blit(frame_surface, (0, 0))
 
     def _draw_hud(self, surface: pygame.Surface) -> None:
-        panel_width = max(240, min(340, int(self.window_width * 0.29)))
-        panel_height = max(112, min(152, int(self.window_height * 0.20)))
+        px, py = 20, 20
+        panel_width = 200
+        panel_height = 120
         panel = pygame.Rect(20, 20, panel_width, panel_height)
-        draw_panel(surface, panel, alpha=168)
+        
+        draw_panel(surface, panel, alpha=160)
 
         fonts = self.app.assets.fonts
-        score = fonts.heading.render(f"Score: {self.score}", True, (240, 251, 255))
-        speed_text = fonts.body.render(f"Speed: {int(self._current_pipe_speed())}", True, (207, 231, 248))
-        high = fonts.small.render(f"High Score: {self.app.high_score}", True, (255, 225, 108))
+        score_txt = fonts.heading.render(f"{self.score}", True, (255, 255, 255))
+        label_txt = fonts.small.render("SCORE", True, (160, 210, 255))
+        high_label = fonts.small.render(f"BEST: {self.app.high_score}", True, (255, 220, 100))
+        
+        # Fixed vertical spacing to prevent overlap
+        surface.blit(label_txt, (panel.left + px, panel.top + py))
+        surface.blit(score_txt, (panel.left + px, panel.top + py + 20))
+        surface.blit(high_label, (panel.left + px, panel.bottom - py - high_label.get_height()))
 
-        top = panel.top + 12
-        surface.blit(score, (panel.left + 16, top))
-        surface.blit(speed_text, (panel.left + 16, top + score.get_height() + 6))
-        surface.blit(high, (panel.left + 16, panel.bottom - high.get_height() - 10))
         if self.wind_direction != 0.0 and self.wind_duration > 0.0:
-            label = "Wind >>" if self.wind_direction > 0 else "<< Wind"
-            label = f"{label} {int(self.wind_intensity * 100):02d}%"
-            gust = fonts.small.render(label, True, (255, 213, 130))
-            surface.blit(gust, (panel.left + 16, panel.bottom + 8))
+            # Wind indicator
+            indicator_rect = pygame.Rect(panel.left, panel.bottom + 10, panel_width, 30)
+            draw_panel(surface, indicator_rect, alpha=140)
+            
+            label = "WIND >>" if self.wind_direction > 0 else "<< WIND"
+            gust = fonts.small.render(f"{label} {int(self.wind_intensity * 100)}%", True, (255, 200, 100))
+            surface.blit(gust, gust.get_rect(center=indicator_rect.center))
+
+        if self.bullet_hell.is_active:
+            indicator_y = panel.bottom + (46 if self.wind_duration > 0.0 and self.wind_direction != 0.0 else 10)
+            indicator_rect = pygame.Rect(panel.left, indicator_y, panel_width, 30)
+            draw_panel(surface, indicator_rect, alpha=152)
+            if self.bullet_hell.is_firing:
+                label = f"SPELL: {self.bullet_hell.pattern_label}"
+                color = (255, 175, 220)
+            else:
+                label = "BOSS APPROACHING"
+                color = (255, 214, 164)
+            phase = fonts.small.render(label, True, color)
+            surface.blit(phase, phase.get_rect(center=indicator_rect.center))
+
+            health_rect = pygame.Rect(panel.left, indicator_rect.bottom + 8, panel_width, 16)
+            draw_panel(surface, health_rect, alpha=148)
+            inner = health_rect.inflate(-8, -8)
+            if inner.width > 0 and inner.height > 0:
+                fill_width = int(round(inner.width * self.bullet_hell.health_ratio))
+                if fill_width > 0:
+                    fill = pygame.Rect(inner.left, inner.top, fill_width, inner.height)
+                    pygame.draw.rect(surface, (255, 108, 128), fill, border_radius=4)
+                pygame.draw.rect(surface, (255, 215, 224), inner, 1, border_radius=4)
+            hp_text = fonts.small.render(
+                f"BOSS HP {int(round(self.bullet_hell.health))}/{int(round(self.bullet_hell.max_health))}  P{self.bullet_hell.phase}",
+                True,
+                (255, 236, 242),
+            )
+            hp_pos = (health_rect.left, health_rect.bottom + 2)
+            surface.blit(hp_text, hp_pos)
+            life_color = (255, 226, 236) if self.boss_lives > 1 else (255, 170, 170)
+            lives = fonts.small.render(f"LIFE {self.boss_lives}/{self.boss_max_lives}", True, life_color)
+            surface.blit(lives, (health_rect.left, health_rect.bottom + 20))
+            if self._boss_respawn_invulnerable():
+                invuln = fonts.small.render(f"RESPAWN {self.boss_respawn_timer:.1f}s", True, (206, 243, 255))
+                surface.blit(invuln, (health_rect.left + 88, health_rect.bottom + 20))
 
     def _draw_paused_overlay(self, surface: pygame.Surface) -> None:
         surface.blit(self.pause_overlay, (0, 0))
@@ -241,9 +335,11 @@ class GameplayScene(Scene):
         surface.blit(desc, desc.get_rect(center=(panel.centerx, panel.centery + 24)))
 
     def _update_capture_and_bird(self, dt: float) -> None:
+        # Step 1: Read the camera or video frame.
         ok, frame, frame_seq = self.app.capture_source.read()
         if not ok or frame is None:
             self.no_face_seconds += dt
+            # Decelerate follow velocity if video source fails or webcam isn't sending frames.
             self.bird_follow_velocity *= max(0.0, 1.0 - dt * 10.0)
             return
 
@@ -251,25 +347,32 @@ class GameplayScene(Scene):
         if is_new_frame:
             self.last_frame_seq = frame_seq
 
+            # Step 2: Track face nose landmark Y position (normalized 0.0 to 1.0).
             marker, landmarks = self.app.face_tracker.nose_y(frame)
             if marker is not None:
+                # Calculate instant velocity of nose movement to use for prediction.
                 if self.last_marker_y is not None:
                     instant_velocity = (marker - self.last_marker_y) / max(1e-3, dt)
                     self.marker_velocity += (instant_velocity - self.marker_velocity) * min(1.0, dt * 12.0)
                 self.last_marker_y = marker
+                
+                # Step 3: Adaptive low-latency smoothing.
+                # It blends faster during fast movement to remain responsive,
+                # and blends slower during calm/stable states to prevent jittering.
                 if self.smoothed_marker_y is None:
                     self.smoothed_marker_y = marker
                 else:
-                    # Adaptive low-latency smoothing: calm when stable, responsive when fast.
                     marker_delta = marker - self.smoothed_marker_y
                     marker_blend = min(1.0, dt * (20.0 + min(16.0, abs(marker_delta) * 90.0)))
                     self.smoothed_marker_y += (marker - self.smoothed_marker_y) * marker_blend
             self.last_landmarks = landmarks
 
+            # Draw optional face mesh visual overlay onto camera frame.
             display_frame = frame.copy() if self.app.settings.show_landmarks and self.last_landmarks is not None else frame
             if self.app.settings.show_landmarks and self.last_landmarks is not None:
                 self.app.face_tracker.draw_landmarks(display_frame, self.last_landmarks)
 
+            # Flip camera frame horizontally to act like a mirror for natural player coordination.
             display_frame = cv.flip(display_frame, 1)
             self.last_frame_surface = bgr_to_pygame_surface(display_frame)
 
@@ -279,9 +382,17 @@ class GameplayScene(Scene):
             return
 
         self.no_face_seconds = 0.0
+
+        # Step 4: Latency Compensation (Predictive Tracking).
+        # We project the position 35ms into the future based on velocity to counter webcam latency.
         predicted_marker_y = self.smoothed_marker_y + self.marker_velocity * self.marker_prediction_seconds
         predicted_marker_y = max(0.0, min(1.0, predicted_marker_y))
+        
+        # Step 5: Screen Coordinate Mapping.
+        # Maps the normalized Y range (0.0 top, 1.0 bottom) to actual screen play area height.
         target_center_y = (predicted_marker_y - 0.5) * 1.5 * self.play_area_bottom + self.play_area_bottom / 2.0
+        
+        # Secondary low-pass filter on the mapped target coordinate.
         if self.filtered_target_center_y is None:
             self.filtered_target_center_y = target_center_y
         else:
@@ -289,7 +400,9 @@ class GameplayScene(Scene):
             self.filtered_target_center_y += (target_center_y - self.filtered_target_center_y) * target_filter_blend
         target_center_y = self.filtered_target_center_y
 
-        # Critically-damped spring follow with mild feed-forward velocity.
+        # Step 6: Critically-damped spring-mass-damper physics model.
+        # Instead of snapping the bird instantly, we calculate an acceleration pulling the bird 
+        # towards the target position. This acts as a physical filter for extremely smooth, organic flight.
         spring = 190.0
         damping = 28.0
         target_velocity = self.marker_velocity * self.play_area_bottom * 0.72
@@ -330,7 +443,7 @@ class GameplayScene(Scene):
         self.manual_move_down = False
         self.bird_follow_velocity = 0.0
         self.bird_horizontal_velocity = 0.0
-        self.app.audio.stop_bgm()
+        self.app.audio.stop_bgm(fade_ms=180)
         self.death_sfx_channel = self.app.audio.play_sfx("death")
         self.game_particles.emit(
             self.bird_rect.centerx,
@@ -382,6 +495,17 @@ class GameplayScene(Scene):
         return self.rng.randint(-amplitude, amplitude), self.rng.randint(-amplitude, amplitude)
 
     def _update_wind(self, dt: float) -> None:
+        if self.bullet_hell.is_active:
+            self.wind_duration = 0.0
+            self.wind_total_duration = 0.0
+            self.wind_elapsed = 0.0
+            self.wind_direction = 0.0
+            self.wind_strength = 0.0
+            self.wind_force = 0.0
+            self.wind_intensity = 0.0
+            self.wind_timer = 0.0
+            return
+
         if self.wind_duration > 0.0:
             self.wind_duration = max(0.0, self.wind_duration - dt)
             self.wind_elapsed += dt
@@ -458,22 +582,36 @@ class GameplayScene(Scene):
 
     def _current_spawn_interval(self) -> float:
         difficulty = self._current_difficulty()
-        return max(MIN_PIPE_SPAWN_SECONDS, BASE_PIPE_SPAWN_SECONDS - difficulty * 0.78)
+        interval = max(MIN_PIPE_SPAWN_SECONDS, BASE_PIPE_SPAWN_SECONDS - difficulty * 0.78)
+        if self.bullet_hell.is_active:
+            boss_profile = self._boss_difficulty_profile()
+            interval += float(boss_profile["spawn_add"])
+        return interval
 
     def _current_pipe_speed(self) -> float:
         difficulty = self._current_difficulty()
-        return BASE_PIPE_SPEED + difficulty * 185.0
+        speed = BASE_PIPE_SPEED + difficulty * 185.0
+        if self.bullet_hell.is_active:
+            boss_profile = self._boss_difficulty_profile()
+            speed *= float(boss_profile["speed_scale"])
+        return speed
 
     def _current_pipe_gap(self) -> int:
         difficulty = self._current_difficulty()
         dynamic_gap = int(round(PIPE_GAP - difficulty * 54.0))
+        if self.bullet_hell.is_active:
+            boss_profile = self._boss_difficulty_profile()
+            dynamic_gap += int(boss_profile["gap_bonus"])
+            return max(int(boss_profile["gap_min"]), dynamic_gap)
         return max(178, dynamic_gap)
 
     def _spawn_pipe_variant(self) -> None:
         gap = self._current_pipe_gap()
         difficulty = self._current_difficulty()
         wave_chance = 0.15 + difficulty * 0.30
-        if self.score >= 6 and self.rng.random() < wave_chance:
+        if self.bullet_hell.is_active:
+            self.pipe_field.spawn(gap=gap)
+        elif self.score >= 6 and self.rng.random() < wave_chance:
             wave_amp = self.rng.uniform(12.0, 34.0 + difficulty * 26.0)
             wave_speed = self.rng.uniform(1.4, 2.6)
             self.pipe_field.spawn(gap=gap, wave_amp=wave_amp, wave_speed=wave_speed)
@@ -495,8 +633,88 @@ class GameplayScene(Scene):
                 alpha_range=(42.0, 88.0),
             )
 
-    def _bird_outside_bounds(self) -> bool:
-        return self.bird_rect.top <= 0 or self.bird_rect.bottom >= self.play_area_bottom
+    def _bird_outside_bounds(self, rect: pygame.Rect | None = None) -> bool:
+        candidate = self.bird_rect if rect is None else rect
+        return candidate.top <= 0 or candidate.bottom >= self.play_area_bottom
+
+    def _bird_collision_rect(self) -> pygame.Rect:
+        rect = self.bird_rect.copy()
+        if not self._boss_battle_active():
+            return rect
+        width = max(8, int(round(rect.width * self.boss_hitbox_scale)))
+        height = max(8, int(round(rect.height * self.boss_hitbox_scale)))
+        hitbox = pygame.Rect(0, 0, width, height)
+        hitbox.center = rect.center
+        return hitbox
+
+    def _boss_battle_active(self) -> bool:
+        return self.bullet_hell.is_active and not self.bullet_hell.is_defeated
+
+    def _boss_respawn_invulnerable(self) -> bool:
+        return self._boss_battle_active() and self.boss_respawn_timer > 0.0
+
+    def _bird_hit_hazard(self) -> bool:
+        if self._boss_respawn_invulnerable():
+            return False
+        collision_rect = self._bird_collision_rect()
+        return (
+            self._bird_outside_bounds(collision_rect)
+            or self._pipe_collides(collision_rect)
+            or self.bullet_hell.collides(collision_rect)
+        )
+
+    def _pipe_collides(self, rect: pygame.Rect) -> bool:
+        if not self._boss_battle_active():
+            return self.pipe_field.collides(rect)
+        for pair in self.pipe_field.pipes:
+            if rect.colliderect(pair.top):
+                return True
+        return False
+
+    def _handle_boss_hit(self) -> None:
+        hit_center = self.bird_rect.center
+        self.bullet_hell.trigger_player_shockwave(hit_center)
+        self._emit_boss_life_break(hit_center)
+        self.boss_lives = max(0, self.boss_lives - 1)
+        self.bird_follow_velocity = 0.0
+        self.bird_horizontal_velocity = 0.0
+        self.bird_vertical_speed = 0.0
+        self.marker_velocity = 0.0
+        self.filtered_target_center_y = None
+        if self.boss_lives <= 0:
+            self._start_death_sequence()
+            return
+        self.boss_respawn_timer = self.boss_respawn_invuln_seconds
+        self.bird_center_x = self.bird_base_center_x
+        self.bird_center_y = float(self.play_area_bottom * 0.52)
+        self._sync_bird_rect_from_float()
+        self.app.audio.play_sfx("death")
+
+    def _emit_boss_life_break(self, center: tuple[int, int]) -> None:
+        self.game_particles.emit(
+            center[0],
+            center[1],
+            32,
+            speed_range=(80.0, 260.0),
+            angle_range=(0.0, math.tau),
+            life_range=(0.28, 0.62),
+            radius_range=(1.7, 3.9),
+            color=(255, 255, 255),
+            alpha_range=(100.0, 172.0),
+            gravity=380.0,
+        )
+        self.game_particles.emit(
+            center[0],
+            center[1],
+            20,
+            speed_range=(52.0, 180.0),
+            angle_range=(0.0, math.tau),
+            life_range=(0.35, 0.72),
+            radius_range=(1.2, 3.2),
+            color=(186, 226, 255),
+            alpha_range=(82.0, 150.0),
+            gravity=260.0,
+        )
 
     def _update_ground_scroll(self, dt: float) -> None:
         self.ground_scroll_x += self.ground_scroll_speed * dt
@@ -571,6 +789,12 @@ class GameplayScene(Scene):
         self.game_particles.clear()
         self.ambient_particles.clear()
         self.pipe_field.reset()
+        self.bullet_hell.reset()
+        self.boss_music_switched = False
+        self.boss_pipe_spawn_pause = 0.0
+        self.boss_battle_cleared = False
+        self.boss_lives = self.boss_max_lives
+        self.boss_respawn_timer = 0.0
         self.bird_rect = self.bird_base_image.get_rect()
         self.bird_base_center_x = float(self.window_width // 6)
         self.bird_center_x = self.bird_base_center_x
@@ -578,6 +802,68 @@ class GameplayScene(Scene):
         self.bird_center_y = float(self.bird_rect.centery)
         self.bird_image = self.bird_base_image
         self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
+
+    def _trigger_boss_battle(self) -> None:
+        self.boss_battle_cleared = False
+        self.bullet_hell.trigger(self.app.settings.difficulty)
+        self.boss_lives = self.boss_max_lives
+        self.boss_respawn_timer = 0.0
+        # Keep currently visible pipes for smooth transition; trim only far-right queued pipes.
+        visible_limit = int(self.window_width * 0.90)
+        self.pipe_field.pipes = [pair for pair in self.pipe_field.pipes if pair.top.left <= visible_limit]
+        self.boss_pipe_spawn_pause = 1.6
+        self.spawn_timer = 0.0
+        if not self.boss_music_switched:
+            self.app.audio.play_bgm("boss", fade_ms=900)
+            self.boss_music_switched = True
+
+    def _handle_debug_shortcut(self) -> None:
+        if self.app.settings.disable_boss_battle:
+            return
+        if not self._boss_battle_active():
+            self._trigger_boss_battle()
+            return
+        self.bullet_hell.debug_advance_phase()
+        if self.bullet_hell.is_defeated and not self.boss_battle_cleared:
+            self._handle_boss_defeated()
+
+    def _handle_boss_defeated(self) -> None:
+        self.boss_battle_cleared = True
+        self.boss_music_switched = False
+        self.boss_respawn_timer = 0.0
+        self.boss_pipe_spawn_pause = max(self.boss_pipe_spawn_pause, 0.45)
+        self.app.audio.play_bgm("default", fade_ms=850)
+
+    def _boss_difficulty_profile(self) -> dict[str, float | int]:
+        level = self.app.settings.difficulty
+        if level == DIFFICULTY_EASY:
+            return {
+                "spawn_add": 0.86,
+                "speed_scale": 0.52,
+                "gap_bonus": 262,
+                "gap_min": 408,
+            }
+        if level == DIFFICULTY_HARD:
+            return {
+                "spawn_add": 0.56,
+                "speed_scale": 0.66,
+                "gap_bonus": 208,
+                "gap_min": 356,
+            }
+        if level == DIFFICULTY_LUNATIC:
+            return {
+                "spawn_add": 0.44,
+                "speed_scale": 0.74,
+                "gap_bonus": 172,
+                "gap_min": 324,
+            }
+        # normal
+        return {
+            "spawn_add": 0.70,
+            "speed_scale": 0.60,
+            "gap_bonus": 236,
+            "gap_min": 384,
+        }
 
     def _update_bird_visuals(self, dt: float) -> None:
         self.bird_wobble_phase += dt * 5.4
@@ -592,18 +878,25 @@ class GameplayScene(Scene):
         self.bird_draw_rect = self.bird_image.get_rect(center=self.bird_rect.center)
 
     def _draw_bird(self, surface: pygame.Surface) -> None:
+        if self._boss_respawn_invulnerable():
+            blink_elapsed = self.boss_respawn_invuln_seconds - self.boss_respawn_timer
+            blink_tick = int(blink_elapsed / max(0.05, self.boss_respawn_blink_seconds))
+            if blink_tick % 2 == 0:
+                return
         surface.blit(self.bird_image, self.bird_draw_rect)
 
     def _draw_pipe_layer(self, surface: pygame.Surface) -> None:
         self.light_overlay.fill((0, 0, 0, 0))
+        boss_top_only = self._boss_battle_active()
         for pair in self.pipe_field.pipes:
             shadow_top = pair.top.move(5, 4)
-            shadow_bottom = pair.bottom.move(5, 4)
             pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_top, border_radius=5)
-            pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_bottom, border_radius=5)
 
             surface.blit(self.pipe_image_top, pair.top)
-            surface.blit(self.pipe_image, pair.bottom)
+            if not boss_top_only:
+                shadow_bottom = pair.bottom.move(5, 4)
+                pygame.draw.rect(self.light_overlay, (7, 18, 32, 46), shadow_bottom, border_radius=5)
+                surface.blit(self.pipe_image, pair.bottom)
 
             glow_x = pair.top.centerx
             gap_center = (pair.top.bottom + pair.bottom.top) // 2

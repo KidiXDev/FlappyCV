@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,8 @@ class SpritePack:
     bird: pygame.Surface
     pipe: pygame.Surface
     ground: pygame.Surface
+    character: pygame.Surface
+    bullet_frames: tuple[pygame.Surface, ...]
 
 
 class AssetBank:
@@ -47,6 +50,8 @@ class AssetBank:
         bird = self._load_image(self.sprite_dir / "bird_sprite.png")
         pipe = self._load_image(self.sprite_dir / "pipe_sprite_single.png")
         ground = self._load_image(self.sprite_dir / "ground.png")
+        character = self._load_image(self.sprite_dir / "character.png")
+        bullet_frames = self._load_bullet_frames(self.sprite_dir / "bullet")
 
         if bird is None:
             bird = self._build_placeholder_bird()
@@ -54,6 +59,10 @@ class AssetBank:
             pipe = self._build_placeholder_pipe()
         if ground is None:
             ground = self._build_placeholder_ground()
+        if character is None:
+            character = self._build_placeholder_character()
+        if not bullet_frames:
+            bullet_frames = (self._build_placeholder_bullet(),)
 
         target_bird_h = max(26, min(44, int(self.window_size[1] * 0.056)))
         bird_ratio = target_bird_h / max(1, bird.get_height())
@@ -70,10 +79,25 @@ class AssetBank:
         target_ground_w = max(120, int(ground.get_width() * ground_ratio))
         ground = pygame.transform.scale(ground, (target_ground_w, target_ground_h))
 
+        target_character_h = max(72, min(132, int(self.window_size[1] * 0.17)))
+        character_ratio = target_character_h / max(1, character.get_height())
+        target_character_w = max(56, int(character.get_width() * character_ratio))
+        character = pygame.transform.smoothscale(character, (target_character_w, target_character_h))
+
+        target_bullet_h = max(14, min(24, int(self.window_size[1] * 0.03)))
+        scaled_bullets: list[pygame.Surface] = []
+        for frame in bullet_frames:
+            frame_ratio = target_bullet_h / max(1, frame.get_height())
+            frame_w = max(10, int(frame.get_width() * frame_ratio))
+            scaled = pygame.transform.smoothscale(frame, (frame_w, target_bullet_h))
+            scaled_bullets.append(scaled.convert_alpha())
+
         return SpritePack(
             bird=bird.convert_alpha(),
             pipe=pipe.convert_alpha(),
             ground=ground.convert_alpha(),
+            character=character.convert_alpha(),
+            bullet_frames=tuple(scaled_bullets),
         )
 
     @staticmethod
@@ -84,6 +108,23 @@ class AssetBank:
             return pygame.image.load(str(path))
         except pygame.error:
             return None
+
+    def _load_bullet_frames(self, bullet_dir: Path) -> tuple[pygame.Surface, ...]:
+        if not bullet_dir.exists() or not bullet_dir.is_dir():
+            return ()
+        paths = sorted((p for p in bullet_dir.iterdir() if p.is_file()), key=self._bullet_sort_key)
+        loaded: list[pygame.Surface] = []
+        for path in paths:
+            frame = self._load_image(path)
+            if frame is not None:
+                loaded.append(frame)
+        return tuple(loaded)
+
+    @staticmethod
+    def _bullet_sort_key(path: Path) -> tuple[int, str]:
+        numbers = re.findall(r"\d+", path.stem)
+        idx = int(numbers[-1]) if numbers else 10**9
+        return idx, path.stem
 
     @staticmethod
     def _build_placeholder_bird() -> pygame.Surface:
@@ -116,4 +157,23 @@ class AssetBank:
         for x in range(0, tile_w, 24):
             pygame.draw.line(surface, (129, 96, 46), (x, 0), (x + 18, tile_h - 12), 2)
         pygame.draw.line(surface, (232, 201, 128), (0, 4), (tile_w, 4), 2)
+        return surface
+
+    @staticmethod
+    def _build_placeholder_character() -> pygame.Surface:
+        surface = pygame.Surface((128, 128), pygame.SRCALPHA)
+        pygame.draw.circle(surface, (248, 196, 225), (64, 58), 42)
+        pygame.draw.circle(surface, (255, 255, 255), (49, 52), 8)
+        pygame.draw.circle(surface, (255, 255, 255), (79, 52), 8)
+        pygame.draw.circle(surface, (28, 26, 42), (49, 53), 3)
+        pygame.draw.circle(surface, (28, 26, 42), (79, 53), 3)
+        pygame.draw.rect(surface, (205, 72, 116), pygame.Rect(38, 80, 52, 18), border_radius=8)
+        return surface
+
+    @staticmethod
+    def _build_placeholder_bullet() -> pygame.Surface:
+        surface = pygame.Surface((30, 42), pygame.SRCALPHA)
+        pygame.draw.ellipse(surface, (255, 126, 162), (5, 8, 20, 28))
+        pygame.draw.polygon(surface, (255, 215, 232), [(15, 2), (9, 14), (21, 14)])
+        pygame.draw.ellipse(surface, (255, 255, 255, 140), (12, 12, 7, 12))
         return surface

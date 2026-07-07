@@ -12,6 +12,7 @@ A modular Flappy Bird game controlled by face tracking (MediaPipe + OpenCV), now
 - GPU presentation path using OpenGL with shader-based post-processing
 - Automatic software fallback when OpenGL context/shaders are unavailable
 - Enhanced visual FX: particle trails, wind streaks, score sparks, and glow layers
+- Bullet-hell boss phase at score `20+` with sequenced danmaku bullet patterns
 - Persistent high score in binary format (`flappycv/data/highscore.dat`)
 - Persistent settings in binary format (`flappycv/data/settings.dat`)
 - Optional face mesh overlay during gameplay
@@ -43,9 +44,24 @@ flappycv/
 main.py              # Thin entrypoint
 assets/
   sprites/
+    character.png        # Boss sprite used for bullet-hell phase
+    bullet/              # Bullet sprite sequence, e.g. bullet_1.png .. bullet_8.png
   audio/
   videos/            # Optional local video files for "Video Capture"
 ```
+
+## Bullet-Hell Assets
+
+- Boss trigger: when score reaches `20`, a boss enters from off-screen, hovers, then starts firing Touhou-style patterns.
+- Boss sprite path: `assets/sprites/character.png`
+- Bullet sprite folder: `assets/sprites/bullet/`
+- Bullet sequence: files are loaded in numeric order from filename digits (`bullet_1`, `bullet_2`, ...), then cycled repeatedly for color variation.
+- Bullet orientation: source bullet art is expected to face **up** (front at top); runtime rotates each bullet to movement direction.
+- Boss battle music: `assets/audio/boss-battle.mp3` (fades in when boss phase starts, default BGM fades out).
+- Boss now has health + 3 phases. Passing pipes during boss battle damages the boss.
+- Boss pattern cycles are fixed and longer-duration, with expanded pattern variety (more than 4).
+- After boss defeat, gameplay returns to regular Flappy Bird flow.
+- Difficulty affects boss battle: `Easy`, `Normal`, `Hard`, `Lunatic` (set in **Options**).
 
 ## Setup
 

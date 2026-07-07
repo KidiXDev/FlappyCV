@@ -225,3 +225,5 @@ __marimo__/
 flappycv/data/*.dat
 assets/videos/*
 !assets/videos/.gitkeep
+
+presentation-flow.md

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import math
 import threading
 
 import pygame
 
 from ..scene_base import Scene
-from ..visuals import draw_menu_backdrop, draw_panel
+from ..visuals import draw_menu_backdrop, draw_panel, lerp_color
 
 
 class LoadingScene(Scene):
@@ -57,13 +58,17 @@ class LoadingScene(Scene):
 
     def draw(self, surface: pygame.Surface) -> None:
         draw_menu_backdrop(surface, self._tick_seconds)
-        draw_panel(surface, self._panel, alpha=182)
+        draw_panel(surface, self._panel, alpha=190)
 
         fonts = self.app.assets.fonts
-        title = fonts.heading.render("Preparing Game", True, (237, 250, 255))
+        title = fonts.heading.render("Preparing Game", True, (255, 255, 255))
+        
+        pulse = (math.sin(self._tick_seconds * 4.0) + 1) / 2
+        loading_color = lerp_color((180, 220, 255), (255, 255, 255), pulse)
+        
         dots = "." * (1 + int(self._tick_seconds * 3.0) % 3)
-        loading_text = fonts.body.render(f"{self.message}{dots}", True, (204, 233, 250))
-        hint = fonts.small.render("Please wait", True, (173, 215, 242))
+        loading_text = fonts.body.render(f"{self.message}{dots}", True, loading_color)
+        hint = fonts.small.render("Please wait", True, (160, 200, 240))
 
         surface.blit(title, title.get_rect(center=(self._panel.centerx, self._panel.top + 56)))
         surface.blit(loading_text, loading_text.get_rect(center=(self._panel.centerx, self._panel.top + 124)))
